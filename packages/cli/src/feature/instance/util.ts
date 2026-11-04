@@ -336,7 +336,7 @@ exec /usr/app/program`,
 			name: name,
 			cluster: clusterArn,
 			taskDefinition: task.arn,
-			desiredCount: props.count ?? 1,
+			desiredCount: props.count,
 			launchType: 'FARGATE',
 			networkConfiguration: {
 				subnets: ctx.shared.get('vpc', 'private-subnets'),
@@ -379,8 +379,8 @@ exec /usr/app/program`,
 		{
 			serviceNamespace: 'ecs',
 			scalableDimension: 'ecs:service:DesiredCount',
-			minCapacity: props.count ?? 1,
-			maxCapacity: props.count ?? 1,
+			minCapacity: props.count,
+			maxCapacity: props.count,
 			resourceId: $resolve([clusterName, service.name], (clusterName: string, serviceName: string) => {
 				return `service/${clusterName}/${serviceName}`
 			}),
