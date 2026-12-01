@@ -360,6 +360,8 @@ describe('web function server', () => {
 		} as RequestInit)
 
 		expect(response.headers.get('x-route')).toBe('shout')
+		// A stream's length isn't known when its first chunk leaves.
+		expect(response.headers.get('content-length')).toBeNull()
 		// The router's tunnelled authorization is the viewer's again.
 		expect(response.headers.get('x-authorization')).toBe('Bearer viewer')
 
@@ -422,6 +424,21 @@ describe('web function server', () => {
 		expect((await cached('main-2')).headers.get('cache-control')).toBe('public, max-age=60')
 		// The endpoint already serves main-2 while main-1's route table is live.
 		expect((await cached('main-1')).headers.get('cache-control')).toBe('no-store')
+	})
+
+	it("should state the length of a body that isn't streamed, which CloudFront needs to compress it", async () => {
+		const url = await startServer()
+		const whole = await fetch(`${url}/cached`, { headers: { 'x-awsless-route': 'api:route:cached', ...viewer } })
+
+		expect(whole.headers.get('content-length')).toBe('1')
+		expect(whole.headers.get('transfer-encoding')).toBeNull()
+		expect(await whole.text()).toBe('x')
+
+		// A stream that ends with its first chunk is whole as well.
+		const short = await fetch(`${url}/inside`, { headers: { 'x-awsless-route': 'api:route:inside', ...viewer } })
+
+		expect(short.headers.get('content-length')).toBe('4')
+		expect(await short.text()).toBe('true')
 	})
 
 	it('should answer a HEAD without waiting for the body', async () => {

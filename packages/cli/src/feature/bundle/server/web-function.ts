@@ -69,6 +69,23 @@ export const createWebRequest = (incoming: IncomingMessage, signal: AbortSignal)
 	} as RequestInit)
 }
 
+// The body's only chunk when the body ends right behind it, as one made of a
+// string or bytes does. A stream's next chunk is yet to come.
+const readWholeBody = async (body: ReadableStream<Uint8Array>) => {
+	const reader = body.getReader()
+	const first = await reader.read()
+	const isWhole =
+		first.done ||
+		(await Promise.race([
+			reader.read().then(chunk => chunk.done),
+			new Promise<false>(resolve => setImmediate(resolve, false)),
+		]))
+
+	void reader.cancel().catch(() => {})
+
+	return isWhole ? (first.value ?? new Uint8Array()) : undefined
+}
+
 export const writeWebResponse = async (
 	response: Response,
 	outgoing: ServerResponse,
@@ -90,18 +107,32 @@ export const writeWebResponse = async (
 		headers.push('set-cookie', cookie)
 	}
 
-	outgoing.writeHead(response.status, headers)
-
-	if (outgoing.req.method === 'HEAD') {
+	if (outgoing.req.method === 'HEAD' || !response.body) {
+		outgoing.writeHead(response.status, headers)
 		// A HEAD has no body to wait for.
 		await response.body?.cancel()
 		outgoing.end()
-	} else if (response.body) {
-		// Written as it comes, at the pace the connection takes it.
-		await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream), outgoing)
-	} else {
-		outgoing.end()
+		return
 	}
+
+	const [peeked, body] = response.body.tee()
+	const whole = await readWholeBody(peeked)
+
+	if (whole) {
+		// CloudFront compresses no answer without its length.
+		if (!response.headers.has('content-length')) {
+			headers.push('content-length', String(whole.byteLength))
+		}
+
+		outgoing.writeHead(response.status, headers)
+		outgoing.end(whole)
+		await body.cancel().catch(() => {})
+		return
+	}
+
+	outgoing.writeHead(response.status, headers)
+	// Written as it comes, at the pace the connection takes it.
+	await pipeline(Readable.fromWeb(body as unknown as WebReadableStream), outgoing)
 }
 
 // Serves the bundle's router paths in the web function, many requests at
