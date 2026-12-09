@@ -204,6 +204,13 @@ export const RouterDefaultSchema = z
 					.default(false)
 					.describe('Redirect all www subdomain requests to your root domain.'),
 
+				ipv6: z
+					.boolean()
+					.default(true)
+					.describe(
+						'Enable IPv6 on the CloudFront connection group and publish AAAA DNS records. Set to false for an IPv4-only endpoint.'
+					),
+
 				waf: WafSettingsSchema.optional(),
 
 				geoRestrictions: z

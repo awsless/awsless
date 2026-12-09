@@ -1444,4 +1444,27 @@ describe('router waf', () => {
 			{ key: 'rateLimiter', content: '{"capped":true}', contentType: 'APPLICATION_JSON' },
 		])
 	})
+
+	it('should disable IPv6 and omit AAAA records when ipv6 is false', () => {
+		const domains = { main: { domain: 'example.com' } }
+		const dualStack = createRouterApp({ main: { domain: 'main' } }, { domains })
+		dualStack.ready()
+
+		expect(listResources(dualStack.app, 'aws_cloudfront_connection_group')[0]!.input.ipv6Enabled).toBe(true)
+		expect(
+			listResources(dualStack.app, 'aws_route53_record')
+				.filter(r => r.input.name === 'example.com')
+				.map(r => r.input.type)
+		).toEqual(['A', 'AAAA'])
+
+		const ipv4Only = createRouterApp({ main: { domain: 'main', subDomain: 'v4', ipv6: false } }, { domains })
+		ipv4Only.ready()
+
+		expect(listResources(ipv4Only.app, 'aws_cloudfront_connection_group')[0]!.input.ipv6Enabled).toBe(false)
+		expect(
+			listResources(ipv4Only.app, 'aws_route53_record')
+				.filter(r => r.input.name === 'v4.example.com')
+				.map(r => r.input.type)
+		).toEqual(['A'])
+	})
 })

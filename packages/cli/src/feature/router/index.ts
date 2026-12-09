@@ -598,7 +598,7 @@ export const routerFeature = defineFeature({
 
 				const connectionGroup = new aws.cloudfront.ConnectionGroup(group, 'connection-group', {
 					name,
-					ipv6Enabled: true,
+					ipv6Enabled: props.ipv6,
 				})
 
 				new aws.cloudfront.DistributionTenant(group, `tenant`, {
@@ -636,23 +636,25 @@ export const routerFeature = defineFeature({
 						}
 					)
 
-					new aws.route53.Record(
-						group,
-						`${recordId}-ipv6`,
-						{
-							zoneId,
-							type: 'AAAA',
-							name: recordName,
-							alias: {
-								name: connectionGroup.routingEndpoint,
-								zoneId: 'Z2FDTNDATAQYW2',
-								evaluateTargetHealth: false,
+					if (props.ipv6) {
+						new aws.route53.Record(
+							group,
+							`${recordId}-ipv6`,
+							{
+								zoneId,
+								type: 'AAAA',
+								name: recordName,
+								alias: {
+									name: connectionGroup.routingEndpoint,
+									zoneId: 'Z2FDTNDATAQYW2',
+									evaluateTargetHealth: false,
+								},
 							},
-						},
-						{
-							replaceOnChanges: ['name', 'type', 'zoneId', 'alias'],
-						}
-					)
+							{
+								replaceOnChanges: ['name', 'type', 'zoneId', 'alias'],
+							}
+						)
+					}
 				}
 
 				ctx.bind(`ROUTER_${constantCase(id)}_ENDPOINT`, domainName)
