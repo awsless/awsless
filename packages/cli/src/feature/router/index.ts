@@ -8,7 +8,7 @@ import { defineFeature } from '../../feature.js'
 import { RouteDeployment } from '../../formation/cloudfront-kvs.js'
 import { FunctionDeployment } from '../../formation/lambda.js'
 import { formatGlobalResourceName } from '../../util/name.js'
-import { registerBundleFunction, ROUTE_HEADER } from '../bundle/util/index.js'
+import { DEPLOYMENT_ID_HEADER, registerBundleFunction, ROUTE_HEADER } from '../bundle/util/index.js'
 import { createStandaloneWebFunction, isStandaloneWebFunction } from '../function/util/index.js'
 import { formatFullDomainName, getDomainNameById } from '../domain/util.js'
 import { createMaintenanceEntries, MAINTENANCE_TABLE_PREFIX } from './maintenance.js'
@@ -244,12 +244,21 @@ export const routerFeature = defineFeature({
 
 			const originRequest = new aws.cloudfront.OriginRequestPolicy(group, 'request', {
 				name,
-				headersConfig: {
-					headerBehavior: 'allExcept',
-					headers: {
-						items: ['host'],
-					},
-				},
+				// Named headers leave the viewer's host out as well, and take the
+				// two the router's function adds for a bundle's routing with them.
+				headersConfig: props.originHeaders
+					? {
+							headerBehavior: 'whitelist',
+							headers: {
+								items: [...props.originHeaders, ROUTE_HEADER, DEPLOYMENT_ID_HEADER],
+							},
+						}
+					: {
+							headerBehavior: 'allExcept',
+							headers: {
+								items: ['host'],
+							},
+						},
 				cookiesConfig: {
 					cookieBehavior: 'all',
 				},

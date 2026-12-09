@@ -186,6 +186,43 @@ describe('router routes', () => {
 		expect(response.headers?.['access-control-allow-origin']).toEqual({ value: '*' })
 	})
 
+	it('should pass every viewer header but the host on, unless a router names its headers', () => {
+		const policyOf = (router: Record<string, unknown>) => {
+			const result = createRouterApp({ main: router })
+			result.ready()
+
+			const [policy] = listResources(result.app, 'aws_cloudfront_origin_request_policy') as unknown as {
+				input: { headersConfig: { headerBehavior: string; headers: { items: string[] } } }
+			}[]
+
+			return policy!.input.headersConfig
+		}
+
+		expect(policyOf({})).toStrictEqual({ headerBehavior: 'allExcept', headers: { items: ['host'] } })
+
+		// The two headers a bundle's routing reads come with the named ones.
+		expect(policyOf({ originHeaders: ['origin', 'cloudfront-viewer-ja4-fingerprint'] })).toStrictEqual({
+			headerBehavior: 'whitelist',
+			headers: {
+				items: ['origin', 'cloudfront-viewer-ja4-fingerprint', 'x-awsless-route', 'x-awsless-deployment-id'],
+			},
+		})
+	})
+
+	it('should refuse a host, a header of its own, a header named twice and more than 8 headers', () => {
+		for (const originHeaders of [
+			['host'],
+			['x-awsless-route'],
+			['x-param-id'],
+			['origin', 'origin'],
+			['Origin'],
+			[],
+			Array.from({ length: 9 }, (_, index) => `x-header-${index}`),
+		]) {
+			expect(() => createRouterApp({ main: { originHeaders } })).toThrow()
+		}
+	})
+
 	it('should give the error responses a router asks for, a caching time alone included', () => {
 		const result = createRouterApp({ main: { errors: { 404: { minTTL: '1 minute' }, 500: '/500.html' } } })
 		result.ready()

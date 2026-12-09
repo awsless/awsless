@@ -211,6 +211,26 @@ export const RouterDefaultSchema = z
 						'Enable IPv6 on the CloudFront connection group and publish AAAA DNS records. Set to false for an IPv4-only endpoint.'
 					),
 
+				originHeaders: z
+					.array(z.string().regex(/^[a-z0-9-]+$/, 'A header name is lowercase letters, digits and dashes.'))
+					.min(1)
+					.max(8)
+					.refine(names => new Set(names).size === names.length, 'A header is named once.')
+					.refine(
+						names => !names.some(name => name === 'host' || /^x-(awsless|param)-/.test(name)),
+						`The viewer's host breaks a Lambda origin, and the router's own headers are added for you.`
+					)
+					.optional()
+					.describe(
+						[
+							'The request headers the routes receive, by name: the viewer\'s own, like "origin" and "user-agent", and the ones CloudFront adds, like "cloudfront-viewer-address".',
+							'It is the only way to a header CloudFront adds on request, like "cloudfront-viewer-ja4-fingerprint".',
+							'Without it the routes get every viewer header but the host, and the viewer location and device headers of CloudFront.',
+							'With it they get these alone, so such a router loses route params, the viewer\'s authorization header, the trace sampling rate, websockets and rpc\'s viewer facts, unless their headers are named.',
+							'CloudFront takes 10 a router, of which the router keeps 2 for its own routing.',
+						].join('\n')
+					),
+
 				waf: WafSettingsSchema.optional(),
 
 				geoRestrictions: z
