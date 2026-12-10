@@ -108,7 +108,13 @@ describe('site ssr', () => {
 
 		const routes = metas.find(meta => meta.type === 'route-deployment')!
 
-		expect(findInputDeps(routes.input.routes)).toContain(endpoint)
+		const ownEndpoint = metas.find(
+			meta =>
+				meta.type === 'web-function-deployment-endpoint' &&
+				findInputDeps(meta.input.functionName).some(dep => dep.input.functionName === 'test-app--stack-1--site--web')
+		)!
+
+		expect(findInputDeps(routes.input.routes)).toContain(ownEndpoint)
 		expect(routes.config?.dependsOn?.map(getMeta)).toEqual(expect.arrayContaining([revision, policy]))
 	})
 

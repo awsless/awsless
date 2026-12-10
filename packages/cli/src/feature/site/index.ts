@@ -146,7 +146,7 @@ export const siteFeature = defineFeature({
 							},
 						},
 					},
-					{ dependsOn: [webFunction.revision, webFunction.policy] }
+					{ dependsOn: [webFunction.revision, webFunction.endpoint, webFunction.policy] }
 				)
 			} else if (props.ssr) {
 				const ssr = props.ssr

@@ -13,7 +13,7 @@ import { createCustomProvider, createCustomResourceClass, Input, OptionalOutput,
 import { z } from 'zod'
 import { isError, ProviderProps } from '../util/aws.js'
 import { getLambdaAlias, LIVE_LAMBDA_ALIAS } from '../util/lambda.js'
-import { getEndpointRevisionId } from '../util/web-function.js'
+import { deleteEndpoint, getEndpointRevisionId, putDeploymentEndpoint } from '../util/web-function.js'
 
 // The per deployment alias carries the async retry & on-failure config
 // and is what the prune command deletes.
@@ -62,6 +62,26 @@ export const WebFunctionLiveRevision = createCustomResourceClass<
 	WebFunctionLiveRevisionOutput
 >('lambda', 'web-function-live-revision')
 
+// A deployment's own endpoint on a web function, on its revision. The
+// previous deployments' endpoints stay for the route tables still calling
+// them; prune deletes them.
+
+type WebFunctionDeploymentEndpointInput = {
+	functionName: Input<string>
+	endpointName: Input<string>
+	revisionId: Input<string>
+}
+
+type WebFunctionDeploymentEndpointOutput = {
+	domainName: Output<string>
+	endpointArn: Output<string>
+}
+
+export const WebFunctionDeploymentEndpoint = createCustomResourceClass<
+	WebFunctionDeploymentEndpointInput,
+	WebFunctionDeploymentEndpointOutput
+>('lambda', 'web-function-deployment-endpoint')
+
 // The function url & cloudfront permissions that make a deployment
 // alias reachable as a router origin.
 
@@ -97,6 +117,16 @@ export const createLambdaProvider = ({ credentials, region }: ProviderProps) => 
 
 		return { ...state, liveRevisionId: liveRevisionId ?? state.revisionId }
 	}
+	const deploymentEndpointInputSchema = z.object({
+		functionName: z.string(),
+		endpointName: z.string(),
+		revisionId: z.string(),
+	})
+	const deploymentEndpointStateSchema = deploymentEndpointInputSchema.extend({
+		domainName: z.string(),
+		endpointArn: z.string(),
+		oldEndpoints: z.array(z.string()).default([]),
+	})
 	const deploymentAliasInputSchema = z.object({
 		functionName: z.string(),
 		functionVersion: z.string(),
@@ -332,6 +362,39 @@ export const createLambdaProvider = ({ credentials, region }: ProviderProps) => 
 			},
 			async updateResource(props) {
 				return readWebFunctionLiveRevision(webFunctionLiveRevisionInputSchema.parse(props.proposedState))
+			},
+		},
+		'web-function-deployment-endpoint': {
+			async createResource(props) {
+				const state = deploymentEndpointInputSchema.parse(props.state)
+
+				return {
+					...state,
+					...(await putDeploymentEndpoint(lambdaWeb, state)),
+					oldEndpoints: [],
+				}
+			},
+			async updateResource(props) {
+				const prior = deploymentEndpointStateSchema.parse(props.priorState)
+				const proposed = deploymentEndpointInputSchema.parse(props.proposedState)
+				const oldEndpoints = prior.oldEndpoints.filter(item => item !== proposed.endpointName)
+
+				if (proposed.endpointName !== prior.endpointName) {
+					oldEndpoints.push(prior.endpointName)
+				}
+
+				return {
+					...proposed,
+					...(await putDeploymentEndpoint(lambdaWeb, proposed)),
+					oldEndpoints,
+				}
+			},
+			async deleteResource(props) {
+				const state = deploymentEndpointStateSchema.parse(props.state)
+
+				for (const name of new Set([state.endpointName, ...state.oldEndpoints])) {
+					await deleteEndpoint(lambdaWeb, state.functionName, name)
+				}
 			},
 		},
 		'function-deployment': {
