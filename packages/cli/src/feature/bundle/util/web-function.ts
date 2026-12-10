@@ -1,8 +1,12 @@
 import { aws } from '@terraforge/aws'
 import { Group, Input, Resource } from '@terraforge/core'
 import { AppContext, Permission, StackContext } from '../../../feature.js'
-import { WebFunctionLiveRevision } from '../../../formation/lambda.js'
-import { formatGlobalResourceName, WEB_FUNCTION_ENDPOINT_NAME } from '../../../util/name.js'
+import { WebFunctionDeploymentEndpoint, WebFunctionLiveRevision } from '../../../formation/lambda.js'
+import {
+	formatDeploymentEndpointName,
+	formatGlobalResourceName,
+	WEB_FUNCTION_ENDPOINT_NAME,
+} from '../../../util/name.js'
 import { deployFunctionSourcemaps, formatLoggingConfig, LambdaLogProps } from '../../function/util/function.js'
 import { createLogGroup } from '../../on-error-log/util.js'
 
@@ -10,7 +14,8 @@ import { createLogGroup } from '../../on-error-log/util.js'
 const WEB_FUNCTION_RUNTIME = 'nodejs24.x'
 
 export type WebFunction = {
-	endpoint: aws.lambdaweb.FunctionEndpoint
+	// The deployment's own endpoint, which its route tables call.
+	endpoint: InstanceType<typeof WebFunctionDeploymentEndpoint>
 	// What a router's route table waits for: its code, and CloudFront's right to call it.
 	revision: aws.lambdaweb.FunctionRevision
 	policy: aws.lambdaweb.ResourcePolicy
@@ -247,8 +252,8 @@ export const createWebFunction = (
 		version: revision.revisionId,
 	})
 
-	// The endpoint keeps the promoted deployment's revision; promotion puts
-	// a new one live, with the route tables (util/deployment.ts).
+	// The live endpoint keeps the promoted deployment's revision; promotion
+	// puts a new one live after the route tables (util/deployment.ts).
 	const liveRevision = new WebFunctionLiveRevision(group, 'live-revision', {
 		functionName: webFunction.functionName,
 		endpointName: WEB_FUNCTION_ENDPOINT_NAME,
@@ -272,7 +277,15 @@ export const createWebFunction = (
 		}
 	)
 
-	// Only the routers' distributions may call the endpoint, signing with
+	// Promotion only flips the route tables, so a page & its assets always
+	// come from the same deployment.
+	const deploymentEndpoint = new WebFunctionDeploymentEndpoint(group, 'deployment-endpoint', {
+		functionName: webFunction.functionName,
+		endpointName: formatDeploymentEndpointName(ctx.deploymentId ?? 'local-0'),
+		revisionId: revision.revisionId,
+	})
+
+	// Only the routers' distributions may call the endpoints, signing with
 	// always-amz-auth (the router function's web origin).
 	const sourceArns = props.routers.map(id =>
 		ctx.shared
@@ -282,21 +295,27 @@ export const createWebFunction = (
 
 	const policy = new aws.lambdaweb.ResourcePolicy(group, 'policy', {
 		resourceArn: webFunction.arn,
-		policy: $resolve([endpoint.arn, sourceArns], (endpointArn, arns) =>
-			JSON.stringify({
+		policy: $resolve([endpoint.arn, sourceArns], (endpointArn, arns) => {
+			// A policy granting the wrong endpoints would take every route offline.
+			if (!new RegExp(`[:/]${WEB_FUNCTION_ENDPOINT_NAME}$`).test(endpointArn)) {
+				throw new Error(`Unexpected web function endpoint arn: ${endpointArn}`)
+			}
+
+			return JSON.stringify({
 				Version: '2012-10-17',
 				Statement: [
 					{
 						Effect: 'Allow',
 						Principal: { Service: 'cloudfront.amazonaws.com' },
 						Action: 'lambda:InvokeWebFunctionEndpoint',
-						Resource: endpointArn,
+						// Every endpoint of the function: the deployments' own ones too.
+						Resource: `${endpointArn.slice(0, -WEB_FUNCTION_ENDPOINT_NAME.length)}*`,
 						Condition: { ArnLike: { 'aws:SourceArn': arns } },
 					},
 				],
 			})
-		),
+		}),
 	})
 
-	return { endpoint, revision, policy }
+	return { endpoint: deploymentEndpoint, revision, policy }
 }
