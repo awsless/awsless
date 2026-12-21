@@ -764,7 +764,8 @@ const Job = /*@__PURE__*/ createProxy((stackName) => {
 				securityGroups: [securityGroup],
 				container: `container-${kebabCase(jobName)}`,
 				payload: storedPayload,
-				assignPublicIp: false
+				assignPublicIp: false,
+				spot: process.env[`JOB_${constantCase(jobName)}_SPOT`] === "true"
 			});
 		} }[name];
 	});
