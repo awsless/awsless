@@ -39,6 +39,13 @@ describe('job', () => {
 			StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' },
 		})
 	})
+	it('lets the cluster run jobs on fargate spot', () => {
+		const { app } = createTestApp({ stacks: [{ name: 'stack-1', jobs: { export: { code, spot: true } } }] })
+		const [providers] = listResources(app, 'aws_ecs_cluster_capacity_providers')
+
+		expect(providers!.input.capacityProviders).toEqual(['FARGATE', 'FARGATE_SPOT'])
+	})
+
 	it('rejects the removed persistentStorage option instead of dropping it', () => {
 		const result = JobsSchema.safeParse({ export: { code, persistentStorage: true } })
 

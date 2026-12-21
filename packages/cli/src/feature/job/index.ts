@@ -1,7 +1,7 @@
 import { relative } from 'path'
 import { aws } from '@terraforge/aws'
 import { Group, Output, resolveInputs, findInputDeps } from '@terraforge/core'
-import { camelCase } from 'change-case'
+import { camelCase, constantCase } from 'change-case'
 import { defineFeature } from '../../feature.js'
 import { funcType, invokeTypes, testMockTypes, writeResourceTypes } from '../../type-gen/snippets.js'
 import { formatLocalResourceName } from '../../util/name.js'
@@ -73,6 +73,11 @@ export const jobFeature = defineFeature({
 			}
 		)
 
+		new aws.ecs.ClusterCapacityProviders(group, 'capacity-providers', {
+			clusterName: cluster.name,
+			capacityProviders: ['FARGATE', 'FARGATE_SPOT'],
+		})
+
 		ctx.shared.set('job', 'cluster-name', cluster.name)
 		ctx.shared.set('job', 'cluster-arn', cluster.arn)
 
@@ -119,6 +124,7 @@ export const jobFeature = defineFeature({
 		const roleArns: Output<string>[] = []
 
 		for (const [id, props] of jobs) {
+			if (props.spot) ctx.addEnv(`JOB_${constantCase(id)}_SPOT`, 'true')
 			const group = new Group(ctx.stack, 'job', id)
 			const job = createFargateJob(group, ctx, 'job', id, props)
 

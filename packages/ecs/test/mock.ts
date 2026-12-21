@@ -78,6 +78,19 @@ describe('runTask', () => {
 		expect(result.taskArn).toBeDefined()
 	})
 
+	it('should run task on fargate spot', async () => {
+		const result = await runTask({
+			cluster: 'app-job',
+			taskDefinition: 'app--stack--job--worker',
+			subnets: ['subnet-1'],
+			securityGroups: ['sg-1'],
+			container: 'container-worker',
+			spot: true,
+		})
+
+		expect(result.taskArn).toBeDefined()
+	})
+
 	it('should run task without payload', async () => {
 		const result = await runTask({
 			cluster: 'app-job',
