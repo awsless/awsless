@@ -39,6 +39,15 @@ describe('job', () => {
 			StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' },
 		})
 	})
+	it('lets jobs reach the internet over ipv4 and ipv6', () => {
+		const { app } = createTestApp({ stacks: [{ name: 'stack-1', jobs: { export: { code } } }] })
+		const rules = listResources(app, 'aws_vpc_security_group_egress_rule').filter(
+			rule => rule.input.description === 'Allow all outbound traffic from jobs'
+		)
+
+		expect(rules.map(rule => rule.input.cidrIpv4 ?? rule.input.cidrIpv6)).toEqual(['0.0.0.0/0', '::/0'])
+	})
+
 	it('lets the cluster run jobs on fargate spot', () => {
 		const { app } = createTestApp({ stacks: [{ name: 'stack-1', jobs: { export: { code, spot: true } } }] })
 		const [providers] = listResources(app, 'aws_ecs_cluster_capacity_providers')

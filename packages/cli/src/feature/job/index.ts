@@ -104,6 +104,17 @@ export const jobFeature = defineFeature({
 			},
 		})
 
+		// IPv6 leaves through the egress-only gateway, which is free. IPv4 pays the NAT gateway per GB.
+		new aws.vpc.SecurityGroupEgressRule(group, 'egress-rule-ipv6', {
+			securityGroupId: securityGroup.id,
+			description: 'Allow all outbound traffic from jobs',
+			ipProtocol: '-1',
+			cidrIpv6: '::/0',
+			tags: {
+				APP: ctx.appConfig.name,
+			},
+		})
+
 		ctx.shared.set('job', 'security-group-id', securityGroup.id)
 	},
 	onStack(ctx) {
