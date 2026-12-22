@@ -69,6 +69,9 @@ export const clickhouseClient = (props: ClickHouseClientProps) => {
 				database: props.database,
 				clickhouse_settings: props.settings,
 				request_timeout: props.requestTimeout,
+				// A frozen Lambda's timers stand still, so the driver has to check a
+				// connection's age by the clock before it writes to a dropped one.
+				keep_alive: { eagerly_destroy_stale_sockets: true },
 				log: props.silent ? { level: ClickHouseLogLevel.OFF } : undefined,
 			})
 		})().catch(error => {

@@ -34,6 +34,7 @@ const clickhouseClient = (props) => {
 				database: props.database,
 				clickhouse_settings: props.settings,
 				request_timeout: props.requestTimeout,
+				keep_alive: { eagerly_destroy_stale_sockets: true },
 				log: props.silent ? { level: ClickHouseLogLevel.OFF } : void 0
 			});
 		})().catch((error) => {
