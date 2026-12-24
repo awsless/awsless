@@ -24,11 +24,11 @@
 	},
 	"router": {
 		"main": {
-			"domain": "main",
-			"passwordAuth": {
-				"password": "password",
-				"sessionDuration": "temporary"
-			}
+			"domain": "main"
+			// "passwordAuth": {
+			// 	"password": "password",
+			// 	"sessionDuration": "temporary"
+			// }
 		}
 	},
 	"rpc": {
