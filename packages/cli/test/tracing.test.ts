@@ -86,10 +86,13 @@ describe('tracing', () => {
 			stacks: [{ name: 'stack-1', functions: { echo: { code, memorySize: '256 MB' } } }],
 		})
 		const metas = app.resources.map(getMeta)
-		const routerFunction = metas.find(meta => meta.type === 'aws_cloudfront_function')!
+		// the viewer request function, the one that picks the origin
+		const routerFunction = metas.find(
+			meta => meta.type === 'aws_cloudfront_function' && String(meta.input.code).includes('updateRequestOrigin')
+		)!
 
 		expect(appConfig.tracing).toEqual({ sampleRate: 0.005 })
-		expect(routerFunction.input.code).toContain('Math.random()<0.005')
+		expect(routerFunction.input.code).toContain('Math.random()<.005')
 		expect(findLambdas(app).bundle.input.tracingConfig).toEqual({ mode: 'Active' })
 		expect(() => createTestApp({ app: { tracing: { sampleRate: 2 } } })).toThrow()
 	})

@@ -80,7 +80,7 @@ const viewer = (values: Map<string, string>) => {
 	const code = getViewerRequestFunctionCode({ router: 'main' })
 
 	// oxlint-disable-next-line no-implied-eval
-	return new Function('cf', `${code.replace('import cf from "cloudfront";', '')}\nreturn handler;`)(cf) as (event: {
+	return new Function('cf', `${code.replace(/import cf from ?"cloudfront";/, '')}\nreturn handler;`)(cf) as (event: {
 		request: ViewerRequest
 	}) => Promise<ViewerRequest | { statusCode: number }>
 }

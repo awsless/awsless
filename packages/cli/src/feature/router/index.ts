@@ -9,8 +9,9 @@ import { RouteDeployment } from '../../formation/cloudfront-kvs.js'
 import { FunctionDeployment } from '../../formation/lambda.js'
 import { formatGlobalResourceName } from '../../util/name.js'
 import { DEPLOYMENT_ID_HEADER, registerBundleFunction, ROUTE_HEADER } from '../bundle/util/index.js'
-import { createStandaloneWebFunction, isStandaloneWebFunction } from '../function/util/index.js'
 import { formatFullDomainName, getDomainNameById } from '../domain/util.js'
+import { createStandaloneWebFunction, isStandaloneWebFunction } from '../function/util/index.js'
+import { createDeploymentPin } from './deployment-pin.js'
 import { createMaintenanceEntries, MAINTENANCE_TABLE_PREFIX } from './maintenance.js'
 import { createPasswordAuth, LOGIN_PAGE, LOGIN_PAGE_METADATA, LOGIN_PATH } from './password-auth.js'
 import { compileRoutePattern, formatPatternRouteKey } from './pattern.js'
@@ -26,7 +27,6 @@ import { getViewerRequestFunctionCode, getViewerResponseFunctionCode } from './r
 
 // The error status codes CloudFront caches by itself.
 const CACHED_ERROR_CODES = [400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504] as const
-
 
 export const routerFeature = defineFeature({
 	name: 'router',
@@ -82,6 +82,11 @@ export const routerFeature = defineFeature({
 						domain: props.domain ? getDomainNameById(ctx.appConfig, props.domain) : undefined,
 					})
 				: undefined
+
+			const deploymentPin = createDeploymentPin({
+				appId: ctx.appId,
+				domain: props.domain ? getDomainNameById(ctx.appConfig, props.domain) : undefined,
+			})
 
 			// ------------------------------------------------------------
 			// Router Pages
@@ -140,22 +145,20 @@ export const routerFeature = defineFeature({
 				postfix: 'response',
 			})
 
-			// The login page leaves s3 as a 200 & gets its real status on the way out.
-			const responseFunction = passwordAuth
-				? new aws.cloudfront.Function(
-						group,
-						'response-function',
-						{
-							name: responseFunctionName,
-							runtime: 'cloudfront-js-2.0',
-							code: getViewerResponseFunctionCode(),
-							publish: true,
-						},
-						{
-							import: ctx.import ? responseFunctionName : undefined,
-						}
-					)
-				: undefined
+			// It sets the deployment pin, & the login page leaves s3 as a 200 & gets its real status on the way out.
+			const responseFunction = new aws.cloudfront.Function(
+				group,
+				'response-function',
+				{
+					name: responseFunctionName,
+					runtime: 'cloudfront-js-2.0',
+					code: getViewerResponseFunctionCode({ deploymentPin }),
+					publish: true,
+				},
+				{
+					import: ctx.import ? responseFunctionName : undefined,
+				}
+			)
 
 			// the function names are capped at 64 characters
 			const cfFunction = new aws.cloudfront.Function(
@@ -169,6 +172,7 @@ export const routerFeature = defineFeature({
 						blockDirectAccess: !!props.domain,
 						redirectWww: !!props.domain && props.redirectWww,
 						passwordAuth,
+						deploymentPin,
 						traceSampleRate:
 							typeof ctx.appConfig.tracing === 'object' ? ctx.appConfig.tracing.sampleRate : undefined,
 					}),
@@ -505,9 +509,10 @@ export const routerFeature = defineFeature({
 						eventType: 'viewer-request',
 						functionArn: cfFunction.arn,
 					},
-					...(responseFunction
-						? [{ eventType: 'viewer-response' as const, functionArn: responseFunction.arn }]
-						: []),
+					{
+						eventType: 'viewer-response',
+						functionArn: responseFunction.arn,
+					},
 				],
 				originRequestPolicyId: originRequest.id,
 				cachePolicyId: cache.id,

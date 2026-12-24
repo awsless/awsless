@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import { days } from '@awsless/duration'
 import { findInputDeps, getMeta, resolveInputs } from '@terraforge/core'
 import { describe, expect, it, vi } from 'vitest'
+import { createDeploymentPin, formatDeploymentPinToken } from '../src/feature/router/deployment-pin'
 import { MAINTENANCE_PAGE } from '../src/feature/router/maintenance'
 import { createPasswordAuth, PasswordAuth } from '../src/feature/router/password-auth'
 import { getViewerRequestFunctionCode, getViewerResponseFunctionCode } from '../src/feature/router/router-code'
@@ -43,7 +44,7 @@ const evaluate = (code: string, values: Map<string, string>) => {
 		kvs: () => ({ get }),
 		updateRequestOrigin: vi.fn(),
 	}
-	const body = code.replace('import cf from "cloudfront";', '').replace('import crypto from "crypto";', '')
+	const body = code.replace(/import (cf|crypto) from ?"(cloudfront|crypto)";/g, '')
 	// oxlint-disable-next-line no-implied-eval
 	const handler = new Function('cf', 'crypto', `${body}\nreturn handler;`)(cf, crypto) as (event: {
 		request: Request
@@ -125,9 +126,10 @@ describe('router routes', () => {
 		expect(resources.filter(resource => resource.type === 'aws_cloudfront_key_value_store')).toHaveLength(1)
 
 		const functions = resources.filter(resource => resource.type === 'aws_cloudfront_function')
-		expect(functions).toHaveLength(1)
-		expect(functions.every(item => String(item.input.code).includes('$active'))).toBe(true)
-		expect(functions.every(item => !String(item.input.code).includes('$deploy:'))).toBe(true)
+		const request = functions.filter(item => !String(item.input.name).endsWith('--response'))
+		expect(functions).toHaveLength(2)
+		expect(request).toHaveLength(1)
+		expect(String(request[0]!.input.code)).toContain('$active')
 		expect(findInputDeps(deployment.input.storeArn).map(dependency => dependency.type)).toContain(
 			'aws_cloudfront_key_value_store'
 		)
@@ -955,6 +957,13 @@ describe('router password auth', () => {
 		expect(() => parse('🔒')).toThrow('printable ascii')
 	})
 
+	it('should cap the password, which the router function carries', () => {
+		const parse = (password: string) => RouterDefaultSchema.parse({ main: { passwordAuth: { password } } })
+
+		expect(() => parse('x'.repeat(128))).not.toThrow()
+		expect(() => parse('x'.repeat(129))).toThrow()
+	})
+
 	it('should serve the login page to browsers without a session', async () => {
 		const { handler } = createRouter(values, { passwordAuth: auth })
 		const request = page('/dashboard')
@@ -1163,6 +1172,7 @@ describe('router password auth', () => {
 			redirectWww: true,
 			passwordAuth: auth,
 			traceSampleRate: 0.005,
+			deploymentPin: createDeploymentPin({ appId: 'app-id', domain: 'example.com' }),
 		})
 
 		expect(Buffer.byteLength(code)).toBeLessThan(10 * 1024)
@@ -1379,9 +1389,10 @@ describe('router maintenance', () => {
 		expect(rows.every(row => Buffer.byteLength(row.value) <= 1000)).toBe(true)
 		await expect(resolveInputs(off.deployment.input.routes)).resolves.toEqual([])
 
-		// nothing else moves: the same function, no response function & no page in s3
-		expect(on.functions).toHaveLength(1)
-		expect(String(on.functions[0]!.input.code)).toBe(String(off.functions[0]!.input.code))
+		// nothing else moves: the same functions & no page in s3
+		expect(on.functions.map(item => String(item.input.code))).toEqual(
+			off.functions.map(item => String(item.input.code))
+		)
 		expect(
 			on.resources.filter(
 				resource => resource.type === 'aws_s3_bucket_object' && String(resource.input.key).startsWith('router/')
@@ -1400,9 +1411,230 @@ describe('router maintenance', () => {
 				sessionDuration: days(30),
 				domain: 'a-rather-long-domain-name.example.com',
 			}),
+			traceSampleRate: 0.005,
+			deploymentPin: createDeploymentPin({ appId: 'app-id', domain: 'a-rather-long-domain-name.example.com' }),
 		})
 
 		expect(Buffer.byteLength(code)).toBeLessThan(10 * 1024)
+	})
+
+	it("should refuse a function over cloudfront's size cap before it's deployed", () => {
+		expect(() =>
+			getViewerRequestFunctionCode({
+				router: 'main',
+				passwordAuth: createPasswordAuth({ password: 'x'.repeat(2000), sessionDuration: days(30) }),
+			})
+		).toThrow(`The function of the "main" router is`)
+	})
+})
+
+describe('router deployment pin', () => {
+	const pin = createDeploymentPin({ appId: 'app-id', domain: 'example.com' })
+	const now = Math.floor(Date.now() / 1000)
+
+	const token = (id: string) => formatDeploymentPinToken(pin.secret, id)
+
+	// main-2 is live, main-1 still has its table, main-0 was pruned.
+	const values = new Map([
+		['$active', 'live:main-2'],
+		['live:main:/', route('live.example.com')],
+		[`$pin:${token('main-1')}`, 'old'],
+		['old:main:/', route('old.example.com')],
+	])
+
+	const sign = (value: string) => crypto.createHmac('sha256', pin.secret).update(value).digest('hex')
+	const pinCookie = (id: string, expires = now + 60) => {
+		const value = `${token(id)}.${expires}`
+
+		return { value: `${value}.${sign(value)}` }
+	}
+
+	const createPinRequest = (props: { navigate?: boolean; cookie?: { value: string }; host?: string } = {}) => {
+		const request = createRequest('/', props.host ?? 'app.example.com')
+
+		request.headers['sec-fetch-mode'] = { value: props.navigate ? 'navigate' : 'cors' }
+
+		if (props.cookie) {
+			request.cookies = { [pin.name]: props.cookie }
+		}
+
+		return request
+	}
+
+	const originOf = async (request: Request, router = values) => {
+		const { handler, updateRequestOrigin } = createRouter(router, { deploymentPin: pin })
+		const result = await handler({ request })
+
+		return { result, origin: updateRequestOrigin.mock.calls[0]?.[0]?.domainName as string | undefined }
+	}
+
+	it('should derive a stable cookie name & secret per app', () => {
+		const again = createDeploymentPin({ appId: 'app-id' })
+		const other = createDeploymentPin({ appId: 'other-app-id' })
+
+		expect(pin.name).toBe(again.name)
+		expect(pin.secret).toBe(again.secret)
+		expect(pin.name).not.toBe(other.name)
+		expect(pin.secret).not.toBe(other.secret)
+		expect(pin.validity).toBe(12 * 60 * 60)
+	})
+
+	it('should pin a page load to the live deployment', async () => {
+		const request = createPinRequest({ navigate: true })
+		const { origin } = await originOf(request)
+		const [value, attributes] = request.headers['x-awsless-pin']!.value.split(/; (.*)/)
+		const [pinned, expires, signature] = value!.split('.')
+
+		expect(origin).toBe('live.example.com')
+		// An opaque token, never the deployment id with its branch name.
+		expect(pinned).toBe(token('main-2'))
+		expect(pinned).toMatch(/^[0-9a-f]{16}$/)
+		expect(Number(expires)).toBeGreaterThanOrEqual(now + pin.validity)
+		expect(signature).toBe(sign(`${pinned}.${expires}`))
+		expect(attributes).toBe(`Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${pin.validity}; Domain=example.com`)
+	})
+
+	it('should only share the pin over the root domain on hosts under it', async () => {
+		const request = createPinRequest({ navigate: true, host: 'tenant.example.org' })
+
+		await originOf(request)
+
+		expect(request.headers['x-awsless-pin']!.value).not.toContain('Domain=')
+	})
+
+	it("should keep a page's other requests on its deployment", async () => {
+		const request = createPinRequest({ cookie: pinCookie('main-1') })
+		const { origin } = await originOf(request)
+
+		expect(origin).toBe('old.example.com')
+		// The pin stays between the viewer & the router.
+		expect(request.cookies?.[pin.name]).toBeUndefined()
+		expect(request.headers['x-awsless-pin']).toBeUndefined()
+	})
+
+	it('should load a page from the live deployment, whatever the pin', async () => {
+		const request = createPinRequest({ navigate: true, cookie: pinCookie('main-1') })
+		const { origin } = await originOf(request)
+
+		expect(origin).toBe('live.example.com')
+		expect(request.headers['x-awsless-pin']!.value).toMatch(new RegExp(`^${token('main-2')}\\.`))
+	})
+
+	it('should tell a page load apart without fetch metadata by its accept header', async () => {
+		const request = createRequest('/', 'app.example.com')
+
+		request.headers.accept = { value: 'text/html,application/xhtml+xml,*/*;q=0.8' }
+		request.cookies = { [pin.name]: pinCookie('main-1') }
+
+		const { origin } = await originOf(request)
+
+		expect(origin).toBe('live.example.com')
+		expect(request.headers['x-awsless-pin']!.value).toMatch(new RegExp(`^${token('main-2')}\\.`))
+	})
+
+	it("should fall back to the live table when this edge server hasn't got the pinned one", async () => {
+		const stale = new Map([...values].filter(([key]) => !key.startsWith('old:')))
+		const { origin } = await originOf(createPinRequest({ cookie: pinCookie('main-1') }), stale)
+
+		expect(origin).toBe('live.example.com')
+	})
+
+	it('should take the pin set last when a stale cookie of the same name sits next to it', async () => {
+		const both = (first: { value: string }, second: { value: string }) => {
+			const request = createPinRequest()
+
+			request.cookies = { [pin.name]: { value: first.value, multiValue: [first, second] } }
+
+			return request
+		}
+
+		// the browser sends the older cookie first
+		const stale = await originOf(both(pinCookie('main-1', now + 60), pinCookie('main-2', now + 120)))
+		expect(stale.origin).toBe('live.example.com')
+
+		const fresh = await originOf(both(pinCookie('main-2', now + 60), pinCookie('main-1', now + 120)))
+		expect(fresh.origin).toBe('old.example.com')
+
+		// a forged value never wins, however late it expires
+		const forged = { value: `${token('main-2')}.${now + 9999}.${'0'.repeat(64)}` }
+		const valid = await originOf(both(forged, pinCookie('main-1', now + 60)))
+		expect(valid.origin).toBe('old.example.com')
+	})
+
+	it("should run a pinned page's code on the live deployment", async () => {
+		const lambda = (domainName: string) => JSON.stringify({ type: 'lambda', domainName })
+		const withApi = new Map([
+			...values,
+			['live:main:/api/*', lambda('live-api.example.com')],
+			['old:main:/api/*', lambda('old-api.example.com')],
+		])
+		const request = createPinRequest({ cookie: pinCookie('main-1') })
+
+		request.uri = '/api/users'
+
+		const { origin } = await originOf(request, withApi)
+
+		expect(origin).toBe('live-api.example.com')
+	})
+
+	const otherSecret = createDeploymentPin({ appId: 'other-app-id' }).secret
+	const signedWith = (secret: string, value: string) =>
+		`${value}.${crypto.createHmac('sha256', secret).update(value).digest('hex')}`
+
+	it.each([
+		['a forged', { value: `${token('main-1')}.${now + 60}.${'0'.repeat(64)}` }],
+		[
+			"another app's",
+			{ value: signedWith(otherSecret, `${formatDeploymentPinToken(otherSecret, 'main-1')}.${now + 60}`) },
+		],
+		['a re-dated', { value: `${token('main-1')}.${now + 3600}.${pinCookie('main-1').value.split('.')[2]}` }],
+		['a swapped', { value: `${token('main-1')}.${now + 60}.${pinCookie('main-2').value.split('.')[2]}` }],
+		['an expired', pinCookie('main-1', now - 1)],
+		['a pruned', pinCookie('main-0')],
+		['a malformed', { value: 'main-1' }],
+	])('should send %s pin to the live deployment', async (_, cookie) => {
+		const { origin } = await originOf(createPinRequest({ cookie }))
+
+		expect(origin).toBe('live.example.com')
+	})
+
+	it('should never pin past maintenance', async () => {
+		const live = new Map([...values, ['$active', 'mlive:main-2']])
+		const { result } = await originOf(createPinRequest({ cookie: pinCookie('main-1') }), live)
+
+		expect((result as Response).statusCode).toBe(503)
+
+		const pinnedToMaintenance = new Map([...values, [`$pin:${token('main-1')}`, 'mold']])
+		const { origin } = await originOf(createPinRequest({ cookie: pinCookie('main-1') }), pinnedToMaintenance)
+
+		expect(origin).toBe('live.example.com')
+	})
+
+	it('should drop a pin header the viewer sent', async () => {
+		const request = createPinRequest()
+
+		request.headers['x-awsless-pin'] = { value: 'main-1.0.0; Path=/' }
+		await originOf(request)
+
+		expect(request.headers['x-awsless-pin']).toBeUndefined()
+	})
+
+	it('should set the pin cookie on the way to the viewer', () => {
+		// oxlint-disable-next-line no-implied-eval
+		const handler = new Function(
+			`${getViewerResponseFunctionCode({ deploymentPin: pin })}\nreturn handler;`
+		)() as (event: { request: { headers: Record<string, { value: string }> }; response: Response }) => Response
+
+		const page = handler({
+			request: { headers: { 'x-awsless-pin': { value: 'main-2.1.abc; Path=/; Secure' } } },
+			response: { statusCode: 200, headers: {} },
+		})
+
+		expect(page.cookies?.[pin.name]).toEqual({ value: 'main-2.1.abc', attributes: 'Path=/; Secure' })
+
+		const file = handler({ request: { headers: {} }, response: { statusCode: 200, headers: {} } })
+
+		expect(file.cookies).toBeUndefined()
 	})
 })
 
@@ -1418,14 +1650,18 @@ describe('router waf', () => {
 		expect(acls[0]!.provider).toBe('terraform:aws:global-aws')
 	})
 
-	it('should count by ip with waf\'s own answer by default', () => {
+	it("should count by ip with waf's own answer by default", () => {
 		const result = createRouterApp({ main: { waf: { rateLimiter: { limit: 100 } } } })
 		result.ready()
 
 		const acl = listResources(result.app, 'aws_wafv2_web_acl')[0]!.input
 		const rule = acl.rule[0]
 
-		expect(rule.statement.rateBasedStatement).toEqual({ limit: 100, evaluationWindowSec: 300, aggregateKeyType: 'IP' })
+		expect(rule.statement.rateBasedStatement).toEqual({
+			limit: 100,
+			evaluationWindowSec: 300,
+			aggregateKeyType: 'IP',
+		})
 		expect(rule.action).toEqual({ block: {} })
 		expect(rule.visibilityConfig.sampledRequestsEnabled).toBe(false)
 		expect(acl.customResponseBody).toBeUndefined()

@@ -1,11 +1,17 @@
 import { minutes, seconds, toSeconds } from '@awsless/duration'
+import { minifySync } from 'rolldown/utils'
+import { ExpectedError } from '../../error.js'
+import { PIN_KEY_PREFIX } from '../../formation/cloudfront-kvs.js'
 import { DEPLOYMENT_ID_HEADER, ROUTE_HEADER } from '../bundle/util/index.js'
+import { DEPLOYMENT_PIN_HEADER, DeploymentPin } from './deployment-pin.js'
 import { MAINTENANCE_KEY, MAINTENANCE_TABLE_PREFIX } from './maintenance.js'
 import { LOGIN_PAGE_HEADER, LOGIN_PATH, PasswordAuth } from './password-auth.js'
 
 // updateRequestOrigin accepts 1-120s, while functions may run for 15 minutes.
 const ORIGIN_READ_TIMEOUT = toSeconds(minutes(2))
 const ORIGIN_CONNECTION_TIMEOUT = toSeconds(seconds(10))
+
+const FUNCTION_SIZE_LIMIT = 10 * 1024
 
 export const getViewerRequestFunctionCode = (props: {
 	router: string
@@ -14,8 +20,9 @@ export const getViewerRequestFunctionCode = (props: {
 	passwordAuth?: PasswordAuth
 	// The share of requests to trace (0 to 1), decided here instead of by Lambda.
 	traceSampleRate?: number
+	deploymentPin?: DeploymentPin
 }): string => {
-	return compact(
+	const code = minify(
 		CODE({
 			traceSampling: props.traceSampleRate === undefined ? '' : TRACE_SAMPLING(props.traceSampleRate),
 			before: [
@@ -27,12 +34,87 @@ export const getViewerRequestFunctionCode = (props: {
 			// edge switches behavior in the instant a deploy promotes its table.
 			after: [
 				MAINTENANCE,
+				props.deploymentPin ? DEPLOYMENT_PIN(props.deploymentPin) : '',
 				props.passwordAuth ? AUTH_WRAPPER(props.passwordAuth) : '',
 				props.passwordAuth ? LOGIN_PAGE_GUARD : '',
 			],
-			withCrypto: !!props.passwordAuth,
+			withCrypto: !!props.passwordAuth || !!props.deploymentPin,
 		})
 	)
+
+	// CloudFront would only refuse it halfway through a deploy, with a vague error.
+	const size = Buffer.byteLength(code)
+
+	if (size > FUNCTION_SIZE_LIMIT) {
+		throw new ExpectedError(
+			`The function of the "${props.router}" router is ${(size / 1024).toFixed(1)}KB, over CloudFront's 10KB limit.`
+		)
+	}
+
+	return code
+}
+
+// A page load is many requests, & a deploy can go live between them, or
+// reach one edge server before another. The page's files keep coming from
+// the deployment that served the page, so its html & assets match.
+// Maintenance comes first, so it still covers every viewer.
+const DEPLOYMENT_PIN = (pin: DeploymentPin) => {
+	const name = JSON.stringify(pin.name)
+	const attributes = `; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${pin.validity}`
+
+	// The pin is an opaque token for the deployment, which every router's store
+	// maps to its own table, so the cookie tells viewers nothing about it. It's
+	// signed with an expiry, so a page lets go of a replaced deployment.
+	return `
+const signPin = function (value) {
+	return crypto.createHmac('sha256', ${JSON.stringify(pin.secret)}).update(value).digest('hex');
+};
+const liveToken = signPin('token:' + live[1]).slice(0, 16);
+const fetchMode = headers['sec-fetch-mode'];
+const navigate = (request.method === 'GET' || request.method === 'HEAD') && (fetchMode ? fetchMode.value === 'navigate' : !!headers.accept && headers.accept.value.includes('text/html'));
+const pinCookie = request.cookies && request.cookies[${name}];
+
+if (pinCookie) {
+	// A stale cookie of the same name can sit next to the current one, so the
+	// valid pin that expires last, the one set last, wins.
+	const values = pinCookie.multiValue || [pinCookie];
+	let pinned;
+
+	for (const i in values) {
+		const value = values[i].value.split('.');
+
+		if (!navigate && Number(value[1]) > Date.now() / 1000 && (!pinned || Number(value[1]) > Number(pinned[1])) && value[2] === signPin(value[0] + '.' + value[1])) {
+			pinned = value;
+		}
+	}
+
+	if (pinned && pinned[0] !== liveToken) {
+		try {
+			const pinnedTable = await cf.kvs().get('${PIN_KEY_PREFIX}' + pinned[0]);
+
+			if (pinnedTable.charAt(0) !== ${JSON.stringify(MAINTENANCE_TABLE_PREFIX)}) {
+				table = pinnedTable;
+				prefix = table + ':' + router + ':';
+			}
+		} catch (e) {}
+	}
+
+	delete request.cookies[${name}];
+}
+
+delete headers['${DEPLOYMENT_PIN_HEADER}'];
+
+if (navigate) {
+	const pinValue = liveToken + '.' + (Math.floor(Date.now() / 1000) + ${pin.validity});
+	${
+		pin.domain
+			? `const host = headers.host ? headers.host.value : '';
+	const domain = host === ${JSON.stringify(pin.domain)} || host.endsWith(${JSON.stringify('.' + pin.domain)}) ? ${JSON.stringify('; Domain=' + pin.domain)} : '';`
+			: `const domain = '';`
+	}
+	headers['${DEPLOYMENT_PIN_HEADER}'] = { value: pinValue + '.' + signPin(pinValue) + ${JSON.stringify(attributes)} + domain };
+}
+`
 }
 
 // A table in maintenance answers every request itself, with the page it
@@ -80,12 +162,24 @@ if (showPage) {
 // The login page comes out of s3 as a 200 with a long shared cache
 // lifetime for the edge, so the viewer response gives it its real status
 // & keeps every cache further downstream from holding on to it.
-export const getViewerResponseFunctionCode = (): string => {
+export const getViewerResponseFunctionCode = (props: { deploymentPin?: DeploymentPin } = {}): string => {
+	const pin = props.deploymentPin
+		? `
+	const pin = event.request.headers['${DEPLOYMENT_PIN_HEADER}'];
+
+	if (pin) {
+		const split = pin.value.indexOf(';');
+		response.cookies = response.cookies || {};
+		response.cookies[${JSON.stringify(props.deploymentPin.name)}] = { value: pin.value.slice(0, split), attributes: pin.value.slice(split + 2) };
+	}
+`
+		: ''
+
 	return compact(`
 function handler(event) {
 	const response = event.response;
 	const headers = response.headers;
-
+	${pin}
 	if (headers[${JSON.stringify(LOGIN_PAGE_HEADER)}]) {
 		delete headers[${JSON.stringify(LOGIN_PAGE_HEADER)}];
 		response.statusCode = 401;
@@ -106,6 +200,23 @@ const TRACE_SAMPLING = (sampleRate: number) => `
 let t='';
 for(let i=0;i<24;i++)t+=(Math.random()*16|0).toString(16);
 headers['x-amzn-trace-id']={value:'Root=1-'+(Date.now()/1000|0).toString(16)+'-'+t+';Sampled='+ +(Math.random()<${sampleRate})};`
+
+// CloudFront caps a function at 10KB. Only the whitespace & the local names
+// shrink, so the code keeps to the syntax the CloudFront runtime supports.
+const minify = (code: string) => {
+	const result = minifySync('router.js', code, {
+		module: true,
+		compress: false,
+		mangle: { toplevel: false },
+		codegen: { removeWhitespace: true },
+	})
+
+	if (result.errors.length > 0) {
+		throw new Error(`The router function has a syntax error: ${result.errors[0]!.message}`)
+	}
+
+	return result.code
+}
 
 // CloudFront caps a function at 10KB, so the indentation & comments stay out of it.
 const compact = (code: string) => {
@@ -254,13 +365,13 @@ if (!isAuthorized) {
 	};
 }`
 
-// '$active' points at the route table of the live deployment.
+// '$active' points at the route table of the live deployment: '<table>:<deployment id>'.
 const ACTIVE_PREFIX = (router: string) => `
 const router = ${JSON.stringify(router)};
-let table;
+let live;
 
 try {
-	table = (await cf.kvs().get('$active')).split(':')[0];
+	live = (await cf.kvs().get('$active')).split(':');
 } catch (e) {
 	return {
 		statusCode: 503,
@@ -268,7 +379,8 @@ try {
 	};
 }
 
-const prefix = table + ':' + router + ':';`
+let table = live[0];
+let prefix = table + ':' + router + ':';`
 
 const CODE = (props: {
 	before: string[]
@@ -403,39 +515,21 @@ function setRouteOrigin(route) {
 
 function getRequestOriginConfig(route) {
 	const timeouts = {};
-	const config = { domainName: route.domainName, timeouts }
+	const config = { domainName: route.domainName, timeouts };
+	const copy = function (target, key, type) {
+		if(typeof route[key] === type) {
+			target[key] = route[key];
+		}
+	};
 
-	if(typeof route.readTimeout === 'number') {
-		timeouts.readTimeout = route.readTimeout;
-	}
-
-	if(typeof route.keepAliveTimeout === 'number') {
-		timeouts.keepAliveTimeout = route.keepAliveTimeout;
-	}
-
-	if(typeof route.responseCompletionTimeout === 'number') {
-		timeouts.responseCompletionTimeout = route.responseCompletionTimeout;
-	}
-
-	if(typeof route.connectionTimeout === 'number') {
-		timeouts.connectionTimeout = route.connectionTimeout;
-	}
-
-	if(typeof route.connectionAttempts === 'number') {
-		config.connectionAttempts = route.connectionAttempts;
-	}
-
-	if(typeof route.customHeaders === 'object') {
-		config.customHeaders = route.customHeaders;
-	}
-
-	if(typeof route.hostHeader === 'string') {
-		config.hostHeader = route.hostHeader;
-	}
-
-	if(typeof route.originPath === 'string') {
-		config.originPath = route.originPath;
-	}
+	copy(timeouts, 'readTimeout', 'number');
+	copy(timeouts, 'keepAliveTimeout', 'number');
+	copy(timeouts, 'responseCompletionTimeout', 'number');
+	copy(timeouts, 'connectionTimeout', 'number');
+	copy(config, 'connectionAttempts', 'number');
+	copy(config, 'customHeaders', 'object');
+	copy(config, 'hostHeader', 'string');
+	copy(config, 'originPath', 'string');
 
 	return config
 }
@@ -510,7 +604,13 @@ async function handler(event) {
 
 	${props.after.join('\n')}
 
-	const result = await findRoute(path, request.method, prefix);
+	let result = await findRoute(path, request.method, prefix);
+
+	// Only a pinned page's files stay on its deployment. Code always runs live,
+	// so a fix reaches every open page & a forged pin can't reach old code.
+	if (table !== live[0] && (!result || result.route.type !== 's3')) {
+		result = await findRoute(path, request.method, live[0] + ':' + router + ':');
+	}
 
 	if(!result) {
 		return {
