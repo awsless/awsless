@@ -23,6 +23,7 @@ import { StateBackend } from '@terraforge/core'
 import { isAfter, isBefore, subHours } from 'date-fns'
 import { AppConfig } from '../config/app.js'
 import { ExpectedError } from '../error.js'
+import { getDeploymentPinToken } from '../feature/router/deployment-pin.js'
 import {
 	getRouteStoreArn,
 	readActiveDeploymentId,
@@ -271,12 +272,46 @@ export const isDeploymentBusy = (item: Deployment, now = new Date()) => {
 	return !item.functionVersion && isAfter(new Date(item.createdAt), subHours(now, BUSY_WINDOW_HOURS))
 }
 
+// A deploy that finished but hasn't gone live yet is about to, so only an old one counts as abandoned.
+const isDeploymentPending = (item: Deployment, now: Date) => {
+	return !item.promotedAt && isAfter(new Date(item.createdAt), subHours(now, BUSY_WINDOW_HOURS))
+}
+
+// The newest promoted deployment besides the live one, which a rollback goes back to.
+const findRollbackTarget = (items: Deployment[], liveId: string | undefined) => {
+	return items
+		.filter(item => item.promotedAt && item.id !== liveId)
+		.toSorted((a, b) => b.promotedAt!.localeCompare(a.promotedAt!))[0]
+}
+
+// How many deployments a deploy keeps: the live one & the ones that were live
+// right before it, so a rollback can go back more than one step.
+export const AUTO_PRUNE_KEEP = 5
+
+// What a deploy prunes after it went live: every deployment but the last ones
+// that went live. A deploy that hasn't gone live yet is never touched.
+export const selectAutoPrunableDeployments = (items: Deployment[], liveId: string | undefined, now = new Date()) => {
+	// Without a live deployment, there's no telling which ones were live last.
+	if (!liveId) {
+		return []
+	}
+
+	const kept = new Set([
+		liveId,
+		...items
+			.filter(item => item.promotedAt && item.id !== liveId)
+			.toSorted((a, b) => b.promotedAt!.localeCompare(a.promotedAt!))
+			.slice(0, AUTO_PRUNE_KEEP - 1)
+			.map(item => item.id),
+	])
+
+	return items.filter(item => !kept.has(item.id) && !isDeploymentPending(item, now))
+}
+
 export const selectPrunableDeployments = (items: Deployment[], liveId: string | undefined, options: PruneOptions) => {
 	// The live deployment & the newest other promoted deployment
 	// always survive, so a rollback keeps a target.
-	const rollbackTarget = items
-		.filter(item => item.promotedAt && item.id !== liveId)
-		.toSorted((a, b) => b.promotedAt!.localeCompare(a.promotedAt!))[0]
+	const rollbackTarget = findRollbackTarget(items, liveId)
 
 	const keep = Math.max(1, options.keep)
 	const mainSlug = slugifyBranch(options.main)
@@ -729,7 +764,12 @@ export const promoteDeployment = async (props: {
 		for (const store of stores) {
 			if (activeRoutes.get(store.arn)?.id !== store.deployment.id) {
 				flippedStores.push(store)
-				await setActiveRouteDeployment(props.kvs, store.arn, store.deployment)
+				await setActiveRouteDeployment(
+					props.kvs,
+					store.arn,
+					store.deployment,
+					getDeploymentPinToken(props.appId, props.id)
+				)
 			}
 		}
 

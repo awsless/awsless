@@ -3,10 +3,15 @@ import {
 	CloudFrontKeyValueStoreClient,
 	DescribeKeyValueStoreCommand as DescribeDataStoreCommand,
 	GetKeyCommand,
+	ListKeysCommand,
 	UpdateKeysCommand,
 } from '@aws-sdk/client-cloudfront-keyvaluestore'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createCloudFrontKvsProvider, setActiveRouteDeployment } from '../src/formation/cloudfront-kvs'
+import {
+	createCloudFrontKvsProvider,
+	pruneStoreDeployments,
+	setActiveRouteDeployment,
+} from '../src/formation/cloudfront-kvs'
 import { credentials, notFound, sent } from './_kit'
 
 const storeArn = 'arn:aws:cloudfront::123456789012:key-value-store/test-router'
@@ -78,6 +83,10 @@ const mockAws = () => {
 			return { Key: command.input.Key, Value: value }
 		}
 
+		if (command instanceof ListKeysCommand) {
+			return { Items: [...getStore(command.input.KvsARN!)].map(([Key, Value]) => ({ Key, Value })) }
+		}
+
 		throw new Error(`Unexpected KVS command: ${command.constructor.name}`)
 	})
 
@@ -123,6 +132,45 @@ describe('CloudFront route deployments', () => {
 		expect(puts.findIndex(item => item.Key!.endsWith(':/api/*'))).toBeLessThan(
 			puts.findIndex(item => item.Key === '$deploy:main-1')
 		)
+	})
+
+	it('should only map a pin token to its table when the deployment goes live', async () => {
+		const { getStore, kvs } = mockAws()
+		const provider = createCloudFrontKvsProvider({ credentials, region: 'us-east-1' })
+
+		await provider.createResource({ type: 'route-deployment', state })
+
+		const store = getStore(storeArn)
+		const staged = deployEntry(store, 'main-1')
+
+		// a staged deployment can't be pinned to
+		expect([...store.keys()].some(key => key.startsWith('$pin:'))).toBe(false)
+
+		kvs.mockClear()
+		await setActiveRouteDeployment(cliClients().kvs, storeArn, { id: 'main-1', ...staged }, 'token-1')
+
+		expect(store.get('$pin:token-1')).toBe(staged.table)
+		expect(store.get('$active')).toBe(`${staged.table}:main-1`)
+
+		// the pin & the live pointer land in one update
+		expect(sent(kvs, UpdateKeysCommand)).toHaveLength(1)
+	})
+
+	it('should drop the pin tokens of pruned route tables', async () => {
+		const { getStore } = mockAws()
+		const store = getStore(storeArn)
+
+		store.set('$active', 'aaaaaaaa:main-2')
+		store.set('$deploy:main-1', 'bbbbbbbb:1')
+		store.set('$deploy:main-2', 'aaaaaaaa:2')
+		store.set('$pin:token-1', 'bbbbbbbb')
+		store.set('$pin:token-2', 'aaaaaaaa')
+		store.set('aaaaaaaa:main:/', '{}')
+		store.set('bbbbbbbb:main:/', '{}')
+
+		await pruneStoreDeployments(new CloudFrontKeyValueStoreClient({ region: 'us-east-1' }), storeArn, ['main-1'])
+
+		expect([...store.keys()].toSorted()).toEqual(['$active', '$deploy:main-2', '$pin:token-2', 'aaaaaaaa:main:/'])
 	})
 
 	it('should mark the kind of a table in its id', async () => {
