@@ -5,6 +5,7 @@ export type File = {
 	name: string
 	code: Buffer
 	map?: Buffer
+	mode?: number
 }
 
 export type LocalFile = {
@@ -12,8 +13,13 @@ export type LocalFile = {
 	path: string
 }
 
+// The file type a zip entry has next to its permissions.
+const REGULAR_FILE = 0o100000
+
 const options = {
 	type: 'nodebuffer',
+	// The only one that keeps the permissions, which a program needs to run.
+	platform: 'UNIX',
 	compression: 'DEFLATE',
 	compressionOptions: {
 		level: 9,
@@ -27,7 +33,7 @@ export const zipFiles = (files: Array<File | LocalFile>) => {
 		if ('path' in file) {
 			zip.file(file.name, createReadStream(file.path))
 		} else {
-			zip.file(file.name, file.code)
+			zip.file(file.name, file.code, { unixPermissions: file.mode && REGULAR_FILE | file.mode })
 		}
 	}
 

@@ -22,6 +22,7 @@ import { relativePath } from '../../../util/path.js'
 import { formatPolicyDocument } from '../../../util/policy.js'
 import { configParameterPrefix } from '../../../util/ssm.js'
 import { createTempFolder } from '../../../util/temp.js'
+import { assertUniqueNames, IncludeFile, loadIncludedFiles } from '../../bundle/build/include.js'
 import { bundleTypeScriptWithRolldown } from '../../bundle/build/rolldown.js'
 import { zipFiles, zipWithEnvFile } from '../../bundle/build/zip.js'
 import { PolicyStatement } from '../../bundle/policy.js'
@@ -128,6 +129,7 @@ type FunctionCode = {
 	minify?: boolean
 	external?: string[]
 	importAsString?: string[]
+	includeFiles?: IncludeFile[]
 	moduleSideEffects?: string[]
 }
 
@@ -154,6 +156,8 @@ export const registerFunctionBuild = (
 	const zip = !ctx.dev
 
 	ctx.registerBuild('function', name, async (build, { workspace }) => {
+		const included = await loadIncludedFiles(props.code.includeFiles)
+
 		// The entry & the prebuilt wrappers import the awsless package from
 		// node_modules, outside the workspace file hashes.
 		const fingerprint = createHash('sha1')
@@ -161,6 +165,7 @@ export const registerFunctionBuild = (
 			.update(props.wrapper ? await readFile(props.wrapper) : '')
 			.update(props.web ? await readFile(webRuntime) : '')
 			.update(generateDependencyHash(workspace, 'awsless') ?? '')
+			.update(included.hash)
 			// The trailing number versions the build output format - bump it
 			// when the written artifacts change, so stale caches missing the
 			// new artifacts rebuild.
@@ -175,7 +180,7 @@ export const registerFunctionBuild = (
 					props.external,
 					zip,
 					props.web?.routeKey,
-					3,
+					4,
 				])
 			)
 			.digest('hex')
@@ -251,24 +256,32 @@ export default (event, context) => {
 				...(props.web ? { bundleAwsSdk: true, resolveFromRoot: [dirname(webRuntime)] } : {}),
 			})
 
+			assertUniqueNames(result.files, included.files)
+
 			// Clear out the stale chunks from the previous build.
 			await rm(getBuildPath('function', name, 'files'), { recursive: true, force: true })
 
 			// The code archive is compressed here, in the cached build phase -
 			// the deploy-time resolve only injects the env file into it.
 			const archive = zip
-				? await zipFiles(result.files.map(file => ({ name: file.name, code: file.code })))
+				? await zipFiles([
+						...result.files.map(file => ({ name: file.name, code: file.code })),
+						...included.files,
+					])
 				: undefined
 
 			await Promise.all([
-				write('HASH', result.hash),
+				write('HASH', `${result.hash}${included.hash}`),
 				archive && write('code.zip', archive),
 				...result.files.map(file => write(`files/${file.name}`, file.code)),
 				...result.files.map(file => file.map && write(`files/${file.name}.map`, file.map)),
+				...included.files.map(file => write(`files/${file.name}`, file.code, file.mode)),
 			])
 
 			return {
-				size: formatByteSize(result.files.reduce((total, file) => total + file.code.byteLength, 0)),
+				size: formatByteSize(
+					[...result.files, ...included.files].reduce((total, file) => total + file.code.byteLength, 0)
+				),
 			}
 		})
 	})

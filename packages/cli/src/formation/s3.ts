@@ -107,7 +107,8 @@ export const createS3Provider = ({ credentials, region }: ProviderProps) => {
 
 	const uploadSourcemaps = async (state: z.output<typeof sourcemapSchema>) => {
 		// Another function uploads the maps; this one only points at them.
-		const files = state.maps ? [] : glob.sync('**/*.map', { cwd: state.source, nodir: true })
+		// The code has no folders; those are included files with maps of their own.
+		const files = state.maps ? [] : glob.sync('*.map', { cwd: state.source, nodir: true })
 		const limit = promiseLimit(16)
 		const prefix = formatSourcemapPrefix(state.name, state.hash)
 
