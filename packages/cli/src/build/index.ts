@@ -6,7 +6,7 @@ import { createTimer } from '../util/timer.js'
 
 export type Cache = { version: string; data: Metadata }
 export type Metadata = Record<string, string | number | boolean> | undefined | void
-export type Write = (file: string, data: Buffer | string) => Promise<void>
+export type Write = (file: string, data: Buffer | string, mode?: number) => Promise<void>
 export type BuildCallback = (write: Write) => Promise<Metadata>
 export type Build = (fingerprint: string, callback: BuildCallback) => Promise<Metadata>
 export type Builder = (build: Build, props: BuildProps) => Promise<Metadata>
@@ -53,12 +53,19 @@ export const build = (type: string, name: string, builder: Builder, props: Build
 		await rm(cacheFile, { force: true })
 
 		const time = createTimer()
-		const meta = await callback(async (file, data) => {
+		const meta = await callback(async (file, data, mode) => {
 			const path = getBuildPath(type, name, file)
 			const base = dirname(path)
 
 			await mkdir(base, { recursive: true })
-			await writeFile(path, data)
+
+			// An overwritten file keeps its old permissions, and macOS kills a
+			// program that changes in place.
+			if (mode !== undefined) {
+				await rm(path, { recursive: true, force: true })
+			}
+
+			await writeFile(path, data, { mode })
 		})
 
 		const data = { ...meta, buildTime: time() }

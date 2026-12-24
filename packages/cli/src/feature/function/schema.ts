@@ -2,6 +2,7 @@ import { days, minutes, seconds, toDays } from '@awsless/duration'
 import { gibibytes, mebibytes } from '@awsless/size'
 import { z } from 'zod'
 import { durationMax, durationMin, DurationSchema } from '../../config/schema/duration.js'
+import { LocalEntrySchema } from '../../config/schema/local-entry.js'
 import { LocalFileSchema } from '../../config/schema/local-file.js'
 import { RelativePathSchema } from '../../config/schema/relative-path.js'
 import { ResourceIdSchema } from '../../config/schema/resource-id.js'
@@ -146,6 +147,17 @@ const LogSchema = z
 	])
 	.describe('Enable logging to a CloudWatch log group. Providing a duration value will set the log retention time.')
 
+const IncludeFileSchema = z.object({
+	key: z
+		.string()
+		.refine(
+			key => /^[^/\\]+(\/[^/\\]+)*$/.test(key) && !key.split('/').some(part => part === '.' || part === '..'),
+			'Must be a relative path, like "engine" or "data/words.txt"'
+		)
+		.describe('The path of the file or folder inside the code archive.'),
+	file: LocalEntrySchema.describe('The local file or folder to include.'),
+})
+
 const FileCodeSchema = z.object({
 	file: LocalFileSchema.describe('The file path of the function code.'),
 	minify: MinifySchema.optional().default(true),
@@ -164,6 +176,11 @@ const FileCodeSchema = z.object({
 		.array()
 		.optional()
 		.describe(`A list of glob patterns, which specifies the files that should be imported as string.`),
+	includeFiles: IncludeFileSchema.array()
+		.optional()
+		.describe(
+			`A list of files and folders that should be added to the code archive as they are. Handlers find them next to their own code, with import.meta.dirname.`
+		),
 })
 
 const CodeSchema = z

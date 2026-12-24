@@ -1,12 +1,14 @@
 import { createHash } from 'crypto'
-import { readdir, readFile, rm, writeFile } from 'fs/promises'
+import { readFile, rm, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { generateDependencyHash, generateFileHash } from '@awsless/ts-file-cache'
+import { glob } from 'glob'
 import { Builder, getBuildPath } from '../../../build/index.js'
 import { AppContext, StackContext } from '../../../feature.js'
 import { formatByteSize } from '../../../util/byte-size.js'
 import { createTempFolder } from '../../../util/temp.js'
+import { assertUniqueNames, IncludeFile, loadIncludedFiles } from '../build/include.js'
 import { bundleTypeScriptWithRolldown, formatRouteModuleId } from '../build/rolldown.js'
 import { zipFiles } from '../build/zip.js'
 
@@ -28,6 +30,7 @@ export type BundleHandler = {
 	exportName: string // The name of the exported method within the handler code.
 	external?: string[]
 	importAsString?: string[]
+	includeFiles?: IncludeFile[]
 	moduleSideEffects?: string[]
 }
 
@@ -51,6 +54,7 @@ export const registerBundleFunction = (
 		exportName: parseExportName(props.handler ?? ctx.appConfig.function.handler),
 		external: props.code.external,
 		importAsString: props.code.importAsString,
+		includeFiles: props.code.includeFiles,
 		moduleSideEffects: props.code.moduleSideEffects,
 	})
 
@@ -122,9 +126,12 @@ ${entries.join('\n')}
 			),
 		])
 
+		const included = await loadIncludedFiles(handlers.flatMap(handler => handler.includeFiles ?? []))
+
 		const hash = createHash('sha1')
 			.update(entry)
 			.update(WEB_FUNCTION_ENTRY)
+			.update(included.hash)
 			// The trailing number versions the build output format - bump it
 			// when the written artifacts change, so stale caches missing the
 			// new artifacts rebuild.
@@ -134,7 +141,7 @@ ${entries.join('\n')}
 					props.minify,
 					handlers.map(h => [h.external, h.importAsString, h.moduleSideEffects]),
 					props.zip ?? false,
-					4,
+					5,
 				])
 			)
 
@@ -181,25 +188,38 @@ ${entries.join('\n')}
 			// imports its route chunks until its restart, so the folder
 			// must never be empty in between.
 			const filesDir = getBuildPath('bundle', props.name, 'files')
-			const previous = await readdir(filesDir).catch(() => [] as string[])
+			const previous = await glob('**/*', { cwd: filesDir, dot: true, nodir: true, posix: true })
 			const files = [
 				...bundle.files,
 				{ name: WEB_FUNCTION_ENTRY_FILE, code: Buffer.from(WEB_FUNCTION_ENTRY), map: undefined },
 			]
-			const current = new Set(files.flatMap(file => [file.name, `${file.name}.map`]))
+			const current = new Set([
+				...files.flatMap(file => [file.name, `${file.name}.map`]),
+				...included.files.map(file => file.name),
+			])
+
+			assertUniqueNames(files, included.files)
 
 			// The code archive is compressed here, in the cached build phase -
 			// the deploy-time resolve only injects the env file into it.
 			const archive = props.zip
-				? await zipFiles(files.map(file => ({ name: file.name, code: file.code })))
+				? await zipFiles([...files.map(file => ({ name: file.name, code: file.code })), ...included.files])
 				: undefined
 
 			await Promise.all([
-				// The web function's entry is part of the archive, so it's part of its hash.
-				write('HASH', createHash('sha1').update(bundle.hash).update(WEB_FUNCTION_ENTRY).digest('hex')),
+				// The web function's entry & the included files are part of the archive, so they're part of its hash.
+				write(
+					'HASH',
+					createHash('sha1')
+						.update(bundle.hash)
+						.update(WEB_FUNCTION_ENTRY)
+						.update(included.hash)
+						.digest('hex')
+				),
 				archive && write('code.zip', archive),
 				...files.map(file => write(`files/${file.name}`, file.code)),
 				...files.map(file => file.map && write(`files/${file.name}.map`, file.map)),
+				...included.files.map(file => write(`files/${file.name}`, file.code, file.mode)),
 			])
 
 			await Promise.all(
@@ -207,7 +227,9 @@ ${entries.join('\n')}
 			)
 
 			return {
-				size: formatByteSize(bundle.files.reduce((total, file) => total + file.code.byteLength, 0)),
+				size: formatByteSize(
+					[...bundle.files, ...included.files].reduce((total, file) => total + file.code.byteLength, 0)
+				),
 			}
 		})
 	}
