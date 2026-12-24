@@ -8,7 +8,7 @@ import { Builder, getBuildPath } from '../../../build/index.js'
 import { AppContext, StackContext } from '../../../feature.js'
 import { formatByteSize } from '../../../util/byte-size.js'
 import { createTempFolder } from '../../../util/temp.js'
-import { assertUniqueNames, IncludeFile, loadIncludedFiles } from '../build/include.js'
+import { assertUniqueNames, IncludeFile, listParents, loadIncludedFiles } from '../build/include.js'
 import { bundleTypeScriptWithRolldown, formatRouteModuleId } from '../build/rolldown.js'
 import { zipFiles } from '../build/zip.js'
 
@@ -188,7 +188,6 @@ ${entries.join('\n')}
 			// imports its route chunks until its restart, so the folder
 			// must never be empty in between.
 			const filesDir = getBuildPath('bundle', props.name, 'files')
-			const previous = await glob('**/*', { cwd: filesDir, dot: true, nodir: true, posix: true })
 			const files = [
 				...bundle.files,
 				{ name: WEB_FUNCTION_ENTRY_FILE, code: Buffer.from(WEB_FUNCTION_ENTRY), map: undefined },
@@ -199,6 +198,17 @@ ${entries.join('\n')}
 			])
 
 			assertUniqueNames(files, included.files)
+
+			const folders = listParents([...current])
+			const remove = async (isUnwanted: (name: string, isFolder: boolean) => boolean) => {
+				const entries = await glob('**/*', { cwd: filesDir, dot: true, withFileTypes: true })
+				const unwanted = entries.filter(entry => isUnwanted(entry.relativePosix(), entry.isDirectory()))
+
+				await Promise.all(unwanted.map(entry => rm(entry.fullpath(), { recursive: true, force: true })))
+			}
+
+			// A folder can't take the place of a file, or the other way around.
+			await remove((name, isFolder) => (isFolder ? current.has(name) : folders.has(name)))
 
 			// The code archive is compressed here, in the cached build phase -
 			// the deploy-time resolve only injects the env file into it.
@@ -222,9 +232,7 @@ ${entries.join('\n')}
 				...included.files.map(file => write(`files/${file.name}`, file.code, file.mode)),
 			])
 
-			await Promise.all(
-				previous.filter(name => !current.has(name)).map(name => rm(join(filesDir, name), { force: true }))
-			)
+			await remove((name, isFolder) => !(isFolder ? folders : current).has(name))
 
 			return {
 				size: formatByteSize(

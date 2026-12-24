@@ -117,16 +117,42 @@ describe('include files', { timeout: 60_000 }, () => {
 		await expect(stat(getBuildPath('bundle', 'test', 'files/engine/run'))).rejects.toThrow('ENOENT')
 	})
 
-	it('should refuse files with the same name', async () => {
+	it('should swap a file for a folder and back', async () => {
+		const file = [{ key: 'swap', file: path('engine/run') }]
+		const folder = [{ key: 'swap', file: path('engine') }]
+		const files = getBuildPath('bundle', 'test', 'files')
+
+		await buildHandlers(handler(file))
+		await buildHandlers(handler(folder))
+		expect(await readdir(join(files, 'swap'))).toEqual(['data', 'run'])
+
+		await buildHandlers(handler(file))
+		expect((await stat(join(files, 'swap'))).isFile()).toBe(true)
+
+		await buildHandlers(handler(folder))
+		await buildHandlers(handler([]))
+		expect(await readdir(files)).not.toContain('swap')
+	})
+
+	it.each([
+		['engine/run', 'as "engine/run"'],
+		['engine/run/more', 'both as a file and as a folder'],
+		['index.mjs', 'the code has a file with that name'],
+		['INDEX.mjs', 'the code has a file with that name'],
+		['index.mjs.map', 'the code has a file with that name'],
+		['index.mjs/more', 'the code has a file with that name'],
+	])('should refuse "%s" when the name is taken', async (key, message) => {
 		await expect(
 			buildHandlers(
 				handler([{ key: 'engine', file: path('engine') }]),
-				handler([{ key: 'engine/run', file: path('handler.ts') }], 'other')
+				handler([{ key, file: path('handler.ts') }], 'other')
 			)
-		).rejects.toThrow(`as "engine/run"`)
+		).rejects.toThrow(message)
+	})
 
-		await expect(buildHandlers(handler([{ key: 'index.mjs', file: path('handler.ts') }]))).rejects.toThrow(
-			'the code has a file with that name'
+	it('should name the file that is missing', async () => {
+		await expect(buildHandlers(handler([{ key: 'a', file: path('missing') }]))).rejects.toThrow(
+			`Can't include "${path('missing')}"`
 		)
 	})
 

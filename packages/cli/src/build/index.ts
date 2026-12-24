@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { Workspace } from '@awsless/ts-file-cache'
 import { directories } from '../util/path.js'
@@ -59,13 +59,17 @@ export const build = (type: string, name: string, builder: Builder, props: Build
 
 			await mkdir(base, { recursive: true })
 
-			// An overwritten file keeps its old permissions, and macOS kills a
-			// program that changes in place.
-			if (mode !== undefined) {
-				await rm(path, { recursive: true, force: true })
+			if (mode === undefined) {
+				await writeFile(path, data)
+				return
 			}
 
-			await writeFile(path, data, { mode })
+			// The dev worker can be running this file. A swap never shows it
+			// half written, and macOS kills a program that changes in place.
+			const next = `${path}.awsless-new`
+
+			await writeFile(next, data, { mode })
+			await rename(next, path)
 		})
 
 		const data = { ...meta, buildTime: time() }

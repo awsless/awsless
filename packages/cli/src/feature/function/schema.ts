@@ -147,16 +147,18 @@ const LogSchema = z
 	])
 	.describe('Enable logging to a CloudWatch log group. Providing a duration value will set the log retention time.')
 
-const IncludeFileSchema = z.object({
-	key: z
-		.string()
-		.refine(
-			key => /^[^/\\]+(\/[^/\\]+)*$/.test(key) && !key.split('/').some(part => part === '.' || part === '..'),
-			'Must be a relative path, like "engine" or "data/words.txt"'
-		)
-		.describe('The path of the file or folder inside the code archive.'),
-	file: LocalEntrySchema.describe('The local file or folder to include.'),
-})
+const IncludeFileSchema = z
+	.object({
+		key: z
+			.string()
+			.regex(
+				/^(?!\.{1,2}(\/|$))[^/\\]+(\/(?!\.{1,2}(\/|$))[^/\\]+)*$/,
+				'Must be a relative path, like "engine" or "data/words.txt"'
+			)
+			.describe('The path of the file or folder inside the code archive.'),
+		file: LocalEntrySchema.describe('The local file or folder to include.'),
+	})
+	.strict()
 
 const FileCodeSchema = z.object({
 	file: LocalFileSchema.describe('The file path of the function code.'),
