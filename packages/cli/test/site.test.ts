@@ -1,7 +1,12 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { findInputDeps, getMeta } from '@terraforge/core'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { build, BuildProps } from '../src/build'
 import { planStaticRoutes } from '../src/feature/site/static-routes'
-import { createTestApp } from './_kit'
+import { directories, setRoot } from '../src/util/path'
+import { createTestApp, listResources } from './_kit'
 
 const code = { file: { nocheck: './echo.ts' } }
 
@@ -60,7 +65,9 @@ describe('site ssr', () => {
 		// A revision & an endpoint name their function by reference.
 		const of = (type: string, name: string) => {
 			return metas.find(
-				meta => meta.type === type && findInputDeps(meta.input.functionName).includes(named('aws_lambdaweb_function', name)!)
+				meta =>
+					meta.type === type &&
+					findInputDeps(meta.input.functionName).includes(named('aws_lambdaweb_function', name)!)
 			)
 		}
 
@@ -123,6 +130,91 @@ describe('site ssr', () => {
 		for (const ssr of [{ memorySize: '512 MB' }, { runtime: 'nodejs22.x' }, { layers: ['sharp'] }]) {
 			expect(() => createWith(ssr)).toThrow()
 		}
+	})
+})
+
+describe('site static files', () => {
+	const previousRoot = directories.root
+	let root: string
+
+	beforeAll(async () => {
+		root = await mkdtemp(join(tmpdir(), 'awsless-site-'))
+		setRoot(root)
+
+		await mkdir(join(root, 'static/images'), { recursive: true })
+		await writeFile(join(root, 'static/index.html'), '<h1>Hello</h1>')
+		await writeFile(join(root, 'static/images/logo.png'), Buffer.from([0x89, 0xff]))
+	})
+
+	afterAll(async () => {
+		setRoot(previousRoot)
+		await rm(root, { recursive: true, force: true })
+	})
+
+	const createSite = (props: { dev?: boolean; site?: object } = {}) => {
+		return createTestApp({
+			dev: props.dev,
+			defaults: { router: { main: {} } },
+			stacks: [
+				{
+					name: 'stack-1',
+					sites: {
+						web: { router: 'main', path: '/', static: { nocheck: join(root, 'static') }, ...props.site },
+					},
+				},
+			],
+		})
+	}
+
+	// The same steps as a deploy: build, ready, and then resolve the version.
+	const deploy = async () => {
+		const { app, builders, ready } = createSite()
+		const { type, name, builder } = builders.find(builder => builder.type === 'site-static')!
+		const result = await build(type, name, builder, {} as BuildProps)
+
+		ready()
+
+		const [deployment] = listResources(app, 'site-deployment')
+
+		return { cached: result?.cached, version: (await deployment!.input.version) as string }
+	}
+
+	it('should hash the files in a build step, so the deploy only reads the version', async () => {
+		const first = await deploy()
+
+		// Changing this value uploads every site again.
+		expect(first).toStrictEqual({ cached: false, version: 'ff5e827bb08116b8836d2c57dffa0063566a8298' })
+		expect(await deploy()).toStrictEqual({ cached: true, version: first.version })
+	})
+
+	it('should give a new version for every changed, added & renamed file', async () => {
+		const versions = new Set([(await deploy()).version])
+
+		// Both bytes are invalid text, so reading the file as text hides this change.
+		await writeFile(join(root, 'static/images/logo.png'), Buffer.from([0x89, 0xfe]))
+		versions.add((await deploy()).version)
+
+		await writeFile(join(root, 'static/one.txt'), 'text')
+		versions.add((await deploy()).version)
+
+		await rm(join(root, 'static/one.txt'))
+		await writeFile(join(root, 'static/two.txt'), 'text')
+		versions.add((await deploy()).version)
+
+		expect(versions.size).toBe(4)
+	})
+
+	it('should hash after the build of the site itself, which makes the files', () => {
+		const { builders } = createSite({ site: { build: { command: 'vite build', cacheKey: { nocheck: root } } } })
+		const types = builders.map(builder => builder.type).filter(type => type.startsWith('site'))
+
+		expect(types).toStrictEqual(['site', 'site-static'])
+	})
+
+	it('should not hash the files in the local dev environment', () => {
+		const { builders } = createSite({ dev: true })
+
+		expect(builders.some(builder => builder.type === 'site-static')).toBe(false)
 	})
 })
 

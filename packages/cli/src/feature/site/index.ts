@@ -1,11 +1,11 @@
-import { createHash } from 'crypto'
 import { dirname, join } from 'path'
 import { Group } from '@terraforge/core'
-import { glob } from 'glob'
+import { getBuildPath } from '../../build/index.js'
 import { ExpectedError } from '../../error.js'
 import { defineFeature } from '../../feature.js'
 import { SiteDeployment } from '../../formation/s3.js'
 import { getCredentials } from '../../util/aws.js'
+import { formatByteSize } from '../../util/byte-size.js'
 import { generateCacheKey } from '../../util/cache.js'
 import { formatLocalResourceName } from '../../util/name.js'
 import { directories } from '../../util/path.js'
@@ -14,6 +14,7 @@ import { formatRouteKey, registerBundleFunction, ROUTE_HEADER } from '../bundle/
 import { createStandaloneWebFunction, isStandaloneWebFunction } from '../function/util/index.js'
 import { Route } from '../router/route.js'
 import { binPath, siteOnDev } from './dev.js'
+import { hashStaticFiles, listStaticFiles } from './static-files.js'
 import { planStaticRoutes } from './static-routes.js'
 
 export const siteFeature = defineFeature({
@@ -172,32 +173,36 @@ export const siteFeature = defineFeature({
 			// Static Assets
 
 			if (props.static) {
+				const staticDir = props.static
 				const bucket = ctx.shared.get('asset', 'bucket')
 				const folder = getFeatureFolder('site', ctx.stack.name, id)
+
+				// ------------------------------------------------------------
+				// Hash the static files
+
+				// A deploy only gets a few seconds to resolve a version, which is
+				// too short for a big site. Nothing is uploaded locally.
+				if (!ctx.dev) {
+					ctx.registerBuild('site-static', name, async build => {
+						const { hash, size } = await hashStaticFiles(staticDir)
+
+						return build(hash, async write => {
+							await write('HASH', hash)
+
+							return {
+								size: formatByteSize(size),
+							}
+						})
+					})
+				}
 
 				// ------------------------------------------------------------
 				// Get all static files
 
 				ctx.onReady(() => {
 					if (typeof props.static === 'string') {
-						const staticDir = props.static
-						const files = glob
-							.sync('**', {
-								cwd: staticDir,
-								nodir: true,
-							})
-							.toSorted()
-						const hashes = files.map(file => $hash(join(staticDir, file)))
-						const version = $combine(...hashes).pipe(hashes => {
-							const hash = createHash('sha1')
-
-							for (const [index, file] of files.entries()) {
-								hash.update(file)
-								hash.update(hashes[index]!)
-							}
-
-							return hash.digest('hex')
-						})
+						const files = listStaticFiles(staticDir)
+						const version = $file(getBuildPath('site-static', name, 'HASH'))
 						const deployment = new SiteDeployment(group, 'deployment', {
 							bucket: bucket.name,
 							prefix: folder,
