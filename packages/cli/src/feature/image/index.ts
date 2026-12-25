@@ -12,6 +12,7 @@ import { getBuildPath } from '../../build/index.js'
 import { FileError } from '../../error.js'
 import { defineFeature, StackContext } from '../../feature.js'
 import { formatByteSize } from '../../util/byte-size.js'
+import { hashFile } from '../../util/hash.js'
 import { formatGlobalResourceName } from '../../util/name.js'
 import { relativePath } from '../../util/path.js'
 import { getFeatureFolder } from '../asset/index.js'
@@ -137,7 +138,7 @@ export const registerMediaServer = (
 						bucket: bucket.name,
 						key: `${folder}origin/${file}`,
 						source: join(props.origin.static, file),
-						sourceHash: $hash(join(props.origin.static, file)),
+						sourceHash: hashFile(join(props.origin.static, file)),
 					},
 					{
 						replaceOnChanges: ['bucket', 'key'],
