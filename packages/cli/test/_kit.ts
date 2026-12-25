@@ -33,6 +33,7 @@ export const createTestApp = (
 		// for feature default options in the test cases.
 		defaults?: Record<string, unknown>
 		deploymentId?: string
+		dev?: boolean
 		stacks?: Record<string, unknown>[]
 		app?: Record<string, unknown>
 	} = {}
@@ -54,6 +55,7 @@ export const createTestApp = (
 			})),
 			accountId: '123456789012',
 			deploymentId: props.deploymentId,
+			dev: props.dev,
 		}),
 		appConfig,
 	}

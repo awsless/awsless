@@ -318,11 +318,6 @@ export const startDev = async (props: {
 	const eventFunctionName = getEventFunctionName(appConfig.name)
 	const buildDir = getBuildPath('bundle', eventFunctionName, '.')
 
-	// The bundle inlines the build output of other features, like the
-	// SSR server code of the sites, so the bundle must build last.
-	// Builds are fingerprint cached, so unchanged builders are cheap.
-	const sorted = [...builders].toSorted((a, b) => Number(a.type === 'bundle') - Number(b.type === 'bundle'))
-
 	// The workspace scan only depends on boot stable state, so one scan
 	// serves every rebuild instead of blocking each one.
 	let workspace!: Awaited<ReturnType<typeof loadWorkspace>>
@@ -330,7 +325,8 @@ export const startDev = async (props: {
 	const buildAll = async () => {
 		let changed = false
 
-		for (const builder of sorted) {
+		// Builds are fingerprint cached, so unchanged builders are cheap.
+		for (const builder of builders) {
 			const meta = await build(builder.type, builder.name, builder.builder, {
 				workspace,
 			})

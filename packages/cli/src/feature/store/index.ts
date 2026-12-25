@@ -10,6 +10,7 @@ import { defineFeature } from '../../feature.js'
 import { TypeFile } from '../../type-gen/file.js'
 import { TypeObject } from '../../type-gen/object.js'
 import { getCacheControl, getContentType } from '../../util/content.js'
+import { hashFile } from '../../util/hash.js'
 import { shortId } from '../../util/id.js'
 import { formatGlobalResourceName, formatLocalResourceName } from '../../util/name.js'
 import { directories } from '../../util/path.js'
@@ -210,7 +211,7 @@ export const storeFeature = defineFeature({
 							cacheControl: getCacheControl(file),
 							contentType: getContentType(file),
 							source: join(props.static, file),
-							sourceHash: $hash(join(props.static, file)),
+							sourceHash: hashFile(join(props.static, file)),
 						})
 					}
 				}
