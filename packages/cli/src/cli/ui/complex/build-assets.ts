@@ -9,17 +9,8 @@ import { directories } from '../../../util/path.js'
 import { color } from '../style.js'
 import { formatElapsed } from '../util.js'
 
-// The bundle inlines the build output of other features, like the SSR server
-// code of the sites, so it builds last. The static files & layers can come out
-// of any site build, so they are hashed once those are done.
-const buildOrder: Record<string, number> = { 'site-static': 1, layer: 1, bundle: 2 }
-
-export const sortBuilders = (builders: BuildTask[]) => {
-	return builders.toSorted((a, b) => (buildOrder[a.type] ?? 0) - (buildOrder[b.type] ?? 0))
-}
-
 export const buildAssets = async (builders: BuildTask[], stackFilters: string[], showResult = false) => {
-	const filteredBuilders = sortBuilders(builders).filter(builder => {
+	const filteredBuilders = builders.filter(builder => {
 		if (stackFilters && stackFilters.length > 0) {
 			const found = stackFilters.find(f => wildstring.match(f, builder.stackName))
 

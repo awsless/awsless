@@ -182,18 +182,24 @@ export const siteFeature = defineFeature({
 
 				// A deploy only gets a few seconds to resolve a version, which is
 				// too short for a big site. Nothing is uploaded locally.
+				// Any site build can make the files, so it runs after all of them.
 				if (!ctx.dev) {
-					ctx.registerBuild('site-static', name, async build => {
-						const { hash, size } = await hashStaticFiles(staticDir)
+					ctx.registerBuild(
+						'site-static',
+						name,
+						async build => {
+							const { hash, size } = await hashStaticFiles(staticDir)
 
-						return build(hash, async write => {
-							await write('HASH', hash)
+							return build(hash, async write => {
+								await write('HASH', hash)
 
-							return {
-								size: formatByteSize(size),
-							}
-						})
-					})
+								return {
+									size: formatByteSize(size),
+								}
+							})
+						},
+						{ order: 1 }
+					)
 				}
 
 				// ------------------------------------------------------------

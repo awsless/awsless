@@ -24,19 +24,25 @@ export const layerFeature = defineFeature({
 
 			// A deploy only gets a few seconds to resolve a hash, which can be
 			// too short for a big zip. Nothing is uploaded locally.
+			// Any site build can make the zip, so it runs after all of them.
 			if (!ctx.dev) {
-				ctx.registerBuild('layer', id, async build => {
-					const file = await readFile(props.file)
-					const hash = createHash('sha256').update(file).digest('hex')
+				ctx.registerBuild(
+					'layer',
+					id,
+					async build => {
+						const file = await readFile(props.file)
+						const hash = createHash('sha256').update(file).digest('hex')
 
-					return build(hash, async write => {
-						await write('HASH', hash)
+						return build(hash, async write => {
+							await write('HASH', hash)
 
-						return {
-							size: formatByteSize(file.byteLength),
-						}
-					})
-				})
+							return {
+								size: formatByteSize(file.byteLength),
+							}
+						})
+					},
+					{ order: 1 }
+				)
 			}
 
 			const sourceHash = $file(getBuildPath('layer', id, 'HASH'))

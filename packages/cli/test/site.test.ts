@@ -4,7 +4,6 @@ import { join } from 'path'
 import { findInputDeps, getMeta } from '@terraforge/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { build, BuildProps } from '../src/build'
-import { sortBuilders } from '../src/cli/ui/complex/build-assets'
 import { planStaticRoutes } from '../src/feature/site/static-routes'
 import { directories, setRoot } from '../src/util/path'
 import { createTestApp, listResources } from './_kit'
@@ -221,7 +220,7 @@ describe('site static files', () => {
 			],
 		})
 
-		const types = sortBuilders(builders).map(builder => builder.type)
+		const types = builders.map(builder => builder.type)
 
 		expect(types.filter(type => ['site', 'site-static', 'layer', 'bundle'].includes(type))).toStrictEqual([
 			'site',
