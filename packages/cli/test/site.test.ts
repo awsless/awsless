@@ -4,6 +4,7 @@ import { join } from 'path'
 import { findInputDeps, getMeta } from '@terraforge/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { build, BuildProps } from '../src/build'
+import { sortBuilders } from '../src/cli/ui/complex/build-assets'
 import { planStaticRoutes } from '../src/feature/site/static-routes'
 import { directories, setRoot } from '../src/util/path'
 import { createTestApp, listResources } from './_kit'
@@ -151,7 +152,7 @@ describe('site static files', () => {
 		await rm(root, { recursive: true, force: true })
 	})
 
-	const createSite = (props: { dev?: boolean; site?: object } = {}) => {
+	const createSite = (props: { dev?: boolean } = {}) => {
 		return createTestApp({
 			dev: props.dev,
 			defaults: { router: { main: {} } },
@@ -159,7 +160,7 @@ describe('site static files', () => {
 				{
 					name: 'stack-1',
 					sites: {
-						web: { router: 'main', path: '/', static: { nocheck: join(root, 'static') }, ...props.site },
+						web: { router: 'main', path: '/', static: { nocheck: join(root, 'static') } },
 					},
 				},
 			],
@@ -204,11 +205,30 @@ describe('site static files', () => {
 		expect(versions.size).toBe(4)
 	})
 
-	it('should hash after the build of the site itself, which makes the files', () => {
-		const { builders } = createSite({ site: { build: { command: 'vite build', cacheKey: { nocheck: root } } } })
-		const types = builders.map(builder => builder.type).filter(type => type.startsWith('site'))
+	it('should hash after every site build, because any of them can make the files', () => {
+		const router = { router: 'main' }
+		const { builders } = createTestApp({
+			defaults: { router: { main: {} } },
+			app: { layers: { sharp: { file: { nocheck: './sharp.zip' } } } },
+			stacks: [
+				{ name: 'stack-1', sites: { one: { ...router, path: '/one', static: { nocheck: './dist/one' } } } },
+				{
+					name: 'stack-2',
+					sites: {
+						two: { ...router, path: '/two', build: { command: 'build', cacheKey: { nocheck: './src' } } },
+					},
+				},
+			],
+		})
 
-		expect(types).toStrictEqual(['site', 'site-static'])
+		const types = sortBuilders(builders).map(builder => builder.type)
+
+		expect(types.filter(type => ['site', 'site-static', 'layer', 'bundle'].includes(type))).toStrictEqual([
+			'site',
+			'layer',
+			'site-static',
+			'bundle',
+		])
 	})
 
 	it('should not hash the files in the local dev environment', () => {
