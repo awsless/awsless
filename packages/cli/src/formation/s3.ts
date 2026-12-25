@@ -7,7 +7,7 @@ import promiseLimit from 'p-limit'
 import { z } from 'zod'
 import { formatSourcemapPrefix, formatSourcemapVersionKey } from '../feature/on-error-log/keys.js'
 import { ProviderProps } from '../util/aws.js'
-import { getCacheControl, getContentType } from '../util/content.js'
+import { getCacheControl, getContentEncoding, getContentType } from '../util/content.js'
 
 type SiteDeploymentInput = {
 	bucket: Input<string>
@@ -75,6 +75,7 @@ export const createS3Provider = ({ credentials, region }: ProviderProps) => {
 							Key: posix.join(state.prefix, `v-${state.version}`, file),
 							Body: await readFile(join(state.source, file)),
 							ContentType: getContentType(file),
+							ContentEncoding: getContentEncoding(file),
 							CacheControl: getCacheControl(file),
 						})
 					)

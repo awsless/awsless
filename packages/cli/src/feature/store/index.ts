@@ -9,7 +9,7 @@ import { glob } from 'glob'
 import { defineFeature } from '../../feature.js'
 import { TypeFile } from '../../type-gen/file.js'
 import { TypeObject } from '../../type-gen/object.js'
-import { getCacheControl, getContentType } from '../../util/content.js'
+import { getCacheControl, getContentEncoding, getContentType } from '../../util/content.js'
 import { hashFile } from '../../util/hash.js'
 import { shortId } from '../../util/id.js'
 import { formatGlobalResourceName, formatLocalResourceName } from '../../util/name.js'
@@ -210,6 +210,7 @@ export const storeFeature = defineFeature({
 							key: file,
 							cacheControl: getCacheControl(file),
 							contentType: getContentType(file),
+							contentEncoding: getContentEncoding(file),
 							source: join(props.static, file),
 							sourceHash: hashFile(join(props.static, file)),
 						})

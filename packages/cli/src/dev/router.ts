@@ -246,6 +246,8 @@ export const startDevRouter = async (props: {
 					headers: request.headers,
 					body: request.body,
 					redirect: 'manual',
+					// The browser unpacks the answer itself, like behind the deployed router.
+					decompress: false,
 				})
 
 				return new Response(proxied.body, {
