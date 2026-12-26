@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { brotliCompressSync } from 'zlib'
 import { describe, expect, it } from 'vitest'
 import { getStoreName } from '../src/feature/store/index'
 import { createTestApp, listResources } from './_kit'
@@ -67,6 +71,32 @@ describe('store', () => {
 		result.ready()
 
 		expect(listResources(result.app, 'aws_s3_bucket_notification')).toHaveLength(0)
+	})
+
+	it('uploads a static brotli file as the file inside it', async () => {
+		const folder = await mkdtemp(join(tmpdir(), 'awsless-store-'))
+
+		try {
+			await writeFile(join(folder, 'data.json.br'), brotliCompressSync('{}'))
+			await writeFile(join(folder, 'data.json'), '{}')
+
+			const result = createTestApp({
+				stacks: [{ name: 'stack-1', stores: { files: { static: { nocheck: folder } } } }],
+			})
+
+			result.ready()
+
+			const objects = listResources(result.app, 'aws_s3_bucket_object')
+			const find = (key: string) => objects.find(meta => meta.input.key === key)!.input
+
+			expect(find('data.json.br')).toMatchObject({
+				contentType: 'application/json; charset=utf-8',
+				contentEncoding: 'br',
+			})
+			expect(find('data.json').contentEncoding).toBeUndefined()
+		} finally {
+			await rm(folder, { recursive: true, force: true })
+		}
 	})
 
 	it('keeps bucket names within the s3 limit', () => {
