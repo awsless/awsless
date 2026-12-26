@@ -283,6 +283,8 @@ export const RouterDefaultSchema = z
 						password: z
 							.string()
 							.min(1)
+							// The router function carries it & has to stay under CloudFront's 10KB cap.
+							.max(128)
 							// The login page sends the password in a fetch header, which
 							// only carries printable ascii & drops surrounding whitespace.
 							.regex(

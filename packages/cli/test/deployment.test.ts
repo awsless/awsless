@@ -24,8 +24,10 @@ import { DynamoDBClient } from '@awsless/dynamodb'
 import { subHours } from 'date-fns'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppConfig } from '../src/config/app'
+import { getDeploymentPinToken } from '../src/feature/router/deployment-pin'
 import { clearAwsCache } from '../src/util/aws'
 import {
+	AUTO_PRUNE_KEEP,
 	claimDeployment,
 	Deployment,
 	isDeploymentBusy,
@@ -37,6 +39,7 @@ import {
 	pruneDeploymentEndpoints,
 	readDeployedFunctionVersions,
 	readDeployedWebFunctionRevisions,
+	selectAutoPrunableDeployments,
 	selectPrunableDeployments,
 	selectPrunableVersions,
 	slugifyBranch,
@@ -244,7 +247,11 @@ const mockAws = (rows: Deployment[] = [], functionVersions: Record<string, strin
 		}
 
 		if (command instanceof UpdateKeysCommand) {
-			if (failStore === command.input.KvsARN! && command.input.Puts?.[0]?.Value?.endsWith(':main-2')) {
+			const activates = command.input.Puts?.some(
+				item => item.Key === '$active' && item.Value!.endsWith(':main-2')
+			)
+
+			if (failStore === command.input.KvsARN! && activates) {
 				throw new Error('KVS update failed')
 			}
 
@@ -582,6 +589,60 @@ describe('prune selection', () => {
 		expect(selectPrunableDeployments(items, 'main-2', { ...options, branch: 'main' })).toEqual([])
 	})
 
+	const promoted = (seq: number, day: number) =>
+		build({ id: `main-${seq}`, seq, functionVersion: String(seq), promotedAt: `2026-01-0${day}T00:00:00.000Z` })
+
+	it('should auto prune every deployment but the last five that went live', () => {
+		const items = [
+			promoted(1, 1),
+			build({ id: 'feat-1', branch: 'feat', functionVersion: '9', promotedAt: '2026-01-02T00:00:00.000Z' }),
+			promoted(2, 3),
+			// finished, but never went live
+			build({ id: 'feat-2', branch: 'feat', seq: 2, functionVersion: '10', createdAt: stale() }),
+			promoted(3, 4),
+			promoted(4, 5),
+			promoted(5, 6),
+		]
+
+		expect(AUTO_PRUNE_KEEP).toBe(5)
+		expect(selectAutoPrunableDeployments(items, 'main-5').map(item => item.id)).toEqual(['main-1', 'feat-2'])
+	})
+
+	it('should keep the deployments that went live last, after a rollback too', () => {
+		// main-1 was rolled back to, so it went live after all the others.
+		const items = [promoted(1, 7), promoted(2, 2), promoted(3, 6), promoted(4, 3), promoted(5, 4), promoted(6, 5)]
+
+		expect(selectAutoPrunableDeployments(items, 'main-1').map(item => item.id)).toEqual(['main-2'])
+	})
+
+	it("should never auto prune another deploy that's still running", () => {
+		const items = [
+			build({ id: 'main-1', functionVersion: '1', promotedAt: '2026-01-01T00:00:00.000Z' }),
+			build({ id: 'main-2', seq: 2, functionVersion: '2', promotedAt: '2026-01-02T00:00:00.000Z' }),
+			build({ id: 'feat-1', branch: 'feat' }),
+		]
+
+		expect(selectAutoPrunableDeployments(items, 'main-2')).toEqual([])
+	})
+
+	it("should never auto prune another deploy that finished but hasn't gone live yet", () => {
+		const items = [
+			build({ id: 'main-1', functionVersion: '1', promotedAt: '2026-01-01T00:00:00.000Z' }),
+			build({ id: 'main-2', seq: 2, functionVersion: '2', promotedAt: '2026-01-02T00:00:00.000Z' }),
+			build({ id: 'feat-1', branch: 'feat', functionVersion: '3', createdAt: new Date().toISOString() }),
+			// one that never went live a day later was abandoned
+			build({ id: 'feat-2', branch: 'feat', seq: 2, functionVersion: '4', createdAt: stale() }),
+		]
+
+		expect(selectAutoPrunableDeployments(items, 'main-2').map(item => item.id)).toEqual(['feat-2'])
+	})
+
+	it('should not auto prune without a live deployment', () => {
+		const items = [build({ id: 'main-1', functionVersion: '1', promotedAt: '2026-01-01T00:00:00.000Z' })]
+
+		expect(selectAutoPrunableDeployments(items, undefined)).toEqual([])
+	})
+
 	it('should sweep every version without a surviving deployment alias', async () => {
 		mockAws([], {
 			'1': ['live'],
@@ -822,6 +883,16 @@ describe('deployment promotion', () => {
 		})
 		expect(aws.aliasUpdates).toBe(1)
 		expect(aws.manifest.get('main-2')?.promotedAt).toBeDefined()
+	})
+
+	it("should let viewers pin the deployment once it's live", async () => {
+		const aws = mockAws(seedRouterManifest())
+		const store = seedStore(aws.stores)
+		mockEndpoint('rev-1')
+
+		await promoteDeployment({ ...clients(), id: 'main-2', stores: [store] })
+
+		expect(aws.stores.get(store.arn)?.get(`$pin:${getDeploymentPinToken(appId, 'main-2')}`)).toBe('bbbbbbbb')
 	})
 
 	it('should leave everything untouched when the route switch fails', async () => {

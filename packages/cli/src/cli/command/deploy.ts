@@ -12,10 +12,12 @@ import {
 	promoteAppDeployment,
 	readDeployedFunctionVersions,
 	readDeployedWebFunctionRevisions,
+	selectAutoPrunableDeployments,
 } from '../../util/deployment.js'
 import { DeployStopped, isStopping, withGracefulStop } from '../../util/graceful-stop.js'
 import { getWebFunctionName } from '../../util/name.js'
 import { retryOnNetworkError } from '../../util/network.js'
+import { pruneDeployments } from '../../util/prune.js'
 import { playSuccessSound } from '../../util/sound.js'
 import { SsmStore } from '../../util/ssm.js'
 import { createWorkSpace, getAppReleaseLockUrn, pullRemoteState } from '../../util/workspace.js'
@@ -39,15 +41,8 @@ export const deploy = (program: Command) => {
 		.action(async (options: { skipTests: boolean; import: boolean }) => {
 			await layout('deploy', async ({ appConfig, stackConfigs }) => {
 				const startedAt = new Date()
-				const {
-					region,
-					credentials,
-					accountId,
-					dynamo,
-					lambda,
-					functionName,
-					appId: globalAppId,
-				} = await createClients(appConfig)
+				const clients = await createClients(appConfig)
+				const { region, credentials, accountId, dynamo, lambda, functionName, appId: globalAppId } = clients
 
 				// ---------------------------------------------------
 				// deploy the bootstrap first...
@@ -234,6 +229,30 @@ export const deploy = (program: Command) => {
 				})
 
 				playSuccessSound()
+
+				// The deployment is already live, so a failed prune only warns.
+				// The next deploy, or "awsless prune", picks up what it left.
+				try {
+					await log.task({
+						initialMessage: 'Pruning older deployments',
+						successMessage: 'Done pruning older deployments.',
+						async task(ctx) {
+							const pruned = await pruneDeployments({
+								appConfig,
+								clients,
+								select: selectAutoPrunableDeployments,
+							})
+
+							ctx.updateSuccessMessage(
+								pruned.length > 0
+									? `Pruned ${pruned.length} older deployments.`
+									: 'No older deployments to prune.'
+							)
+						},
+					})
+				} catch (error) {
+					log.warning(`Skipped pruning the older deployments. ${String(error)}`)
+				}
 
 				// The deployment is already live, so this may never fail the deploy.
 				try {
