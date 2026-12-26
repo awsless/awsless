@@ -34,6 +34,7 @@ import {
 	previousDeploymentId,
 	promoteAppDeployment,
 	promoteDeployment,
+	pruneDeploymentEndpoints,
 	readDeployedFunctionVersions,
 	readDeployedWebFunctionRevisions,
 	selectPrunableDeployments,
@@ -435,7 +436,10 @@ const seedRouterManifest = () =>
 	seedManifest().map(row => ({ ...row, webFunctionRevisionId: `rev-${row.functionVersion}` }))
 
 // The web function's endpoint, serving one revision.
-const mockEndpoint = (revisionId: string, { missingRevisionIds = [] as string[] } = {}) => {
+const mockEndpoint = (
+	revisionId: string,
+	{ missingRevisionIds = [] as string[], onUpdate = (_revisionId: string) => {} } = {}
+) => {
 	const endpoint = { revisionId, updates: [] as string[] }
 
 	vi.spyOn(LambdaWebClient.prototype, 'send').mockImplementation(async (command: any) => {
@@ -450,6 +454,7 @@ const mockEndpoint = (revisionId: string, { missingRevisionIds = [] as string[] 
 		}
 
 		if (name === 'UpdateWebFunctionEndpointCommand') {
+			onUpdate(command.input.revisionWeights[0].revisionId)
 			endpoint.revisionId = command.input.revisionWeights[0].revisionId
 			endpoint.updates.push(endpoint.revisionId)
 		}
@@ -1063,7 +1068,22 @@ describe('web function promotion', () => {
 		expect(endpoint.updates).toEqual([])
 	})
 
-	it('should put the live revision back when the promotion fails', async () => {
+	// The route tables call each deployment's own endpoint, so they alone
+	// decide which deployment serves a page & its assets.
+	it('should flip the routes before the live endpoint', async () => {
+		const aws = mockAws(seedRouterManifest())
+		const store = seedStore(aws.stores)
+		const activeAtUpdate: (string | undefined)[] = []
+
+		mockEndpoint('rev-1', { onUpdate: () => activeAtUpdate.push(aws.stores.get(store.arn)?.get('$active')) })
+
+		await promoteDeployment({ ...clients(), id: 'main-2', stores: [store] })
+
+		expect(activeAtUpdate).toHaveLength(1)
+		expect(activeAtUpdate[0]).toMatch(/:main-2$/)
+	})
+
+	it('should leave the live endpoint alone when the routes fail to flip', async () => {
 		const aws = mockAws(seedRouterManifest())
 		const store = seedStore(aws.stores)
 		const endpoint = mockEndpoint('rev-1')
@@ -1078,8 +1098,28 @@ describe('web function promotion', () => {
 			})
 		).rejects.toThrow()
 
-		expect(endpoint.updates).toEqual(['rev-2', 'rev-1'])
+		expect(endpoint.updates).toEqual([])
 		expect(endpoint.revisionId).toBe('rev-1')
+	})
+
+	it('should put the routes back when the live endpoint fails to flip', async () => {
+		const aws = mockAws(seedRouterManifest())
+		const store = seedStore(aws.stores)
+
+		mockEndpoint('rev-1', {
+			onUpdate: revisionId => {
+				if (revisionId === 'rev-2') {
+					throw new Error('Endpoint update failed')
+				}
+			},
+		})
+
+		await expect(promoteDeployment({ ...clients(), id: 'main-2', stores: [store] })).rejects.toThrow(
+			'Endpoint update failed'
+		)
+
+		expect(aws.stores.get(store.arn)?.get('$active')).toBe('aaaaaaaa:main-1')
+		expect(aws.aliasUpdates).toBe(0)
 	})
 
 	it('should refuse routes without a web function revision', async () => {
@@ -1218,5 +1258,56 @@ describe('web function revision pruning', () => {
 		await expect(
 			pruneWebFunctionRevision(new LambdaWebClient({ region: 'us-east-1' }), 'app--bundle--web', 'rev-1')
 		).rejects.toThrow()
+	})
+})
+
+describe('deployment endpoint pruning', () => {
+	afterEach(() => {
+		vi.restoreAllMocks()
+	})
+
+	// Every web function's endpoint names, with the ones deleted.
+	const mockEndpointList = (endpoints: Record<string, string[]>) => {
+		const deleted: string[] = []
+
+		vi.spyOn(LambdaWebClient.prototype, 'send').mockImplementation(async (command: any) => {
+			const name = command.constructor.name
+			const { functionName, endpointName } = command.input
+
+			if (name === 'ListWebFunctionEndpointsCommand') {
+				return { endpoints: (endpoints[functionName] ?? []).map(item => ({ endpointName: item })) }
+			}
+
+			if (name === 'DeleteWebFunctionEndpointCommand') {
+				endpoints[functionName] = endpoints[functionName]!.filter(item => item !== endpointName)
+				deleted.push(`${functionName}/${endpointName}`)
+
+				return {}
+			}
+
+			if (name === 'GetWebFunctionEndpointCommand') {
+				throw notFound()
+			}
+
+			throw new Error(`Unexpected command ${name}`)
+		})
+
+		return { endpoints, deleted }
+	}
+
+	it("should delete the endpoints of pruned & forgotten deployments, never the live one's", async () => {
+		const { deleted } = mockEndpointList({
+			'app--bundle--web': ['router', 'main-1', 'main-2', 'main-3', 'feature-1'],
+			'app--site--web': ['router', 'main-1', 'main-3'],
+		})
+
+		await pruneDeploymentEndpoints({
+			lambdaWeb: new LambdaWebClient({ region: 'us-east-1' }),
+			functionNames: ['app--bundle--web', 'app--site--web', 'app--bundle--web'],
+			// main-1 is pruned, feature-1 is no longer in the manifest.
+			survivingIds: ['main-2', 'main-3'],
+		})
+
+		expect(deleted).toEqual(['app--bundle--web/main-1', 'app--bundle--web/feature-1', 'app--site--web/main-1'])
 	})
 })

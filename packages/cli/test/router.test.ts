@@ -101,7 +101,7 @@ describe('router routes', () => {
 
 		expect(metas.filter(meta => meta.type === 'function-deployment')).toEqual([])
 		expect(findInputDeps(routeDeployment.input.routes).map(dependency => dependency.type)).toContain(
-			'aws_lambdaweb_function_endpoint'
+			'web-function-deployment-endpoint'
 		)
 		expect(findInputDeps(policy.input.policy).map(dependency => dependency.type)).toEqual(
 			expect.arrayContaining(['aws_cloudfront_multitenant_distribution', 'aws_lambdaweb_function_endpoint'])
@@ -782,7 +782,7 @@ describe('router route patterns', () => {
 		const deployment = result.app.resources.map(getMeta).find(meta => meta.type === 'route-deployment')!
 		const dependencies = findInputDeps(deployment.input.routes).map(dependency => dependency.type)
 
-		expect(dependencies).toContain('aws_lambdaweb_function_endpoint')
+		expect(dependencies).toContain('web-function-deployment-endpoint')
 	})
 
 	it('should reject stack routes for an unknown router', () => {

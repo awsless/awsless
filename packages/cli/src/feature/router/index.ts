@@ -711,6 +711,7 @@ export const routerFeature = defineFeature({
 					if (hasWebFunctionRoutes) {
 						dependencies.add(bundle.policy)
 						dependencies.add(webFunction.revision)
+						dependencies.add(webFunction.endpoint)
 						dependencies.add(webFunction.policy)
 					}
 
@@ -803,7 +804,7 @@ export const routerFeature = defineFeature({
 						: undefined
 
 				if (webFunction) {
-					dependsOn.push(webFunction.revision, webFunction.policy)
+					dependsOn.push(webFunction.revision, webFunction.endpoint, webFunction.policy)
 				} else {
 					registerBundleFunction(ctx, routeKey, props)
 				}

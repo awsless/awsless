@@ -4,6 +4,7 @@ import { Cancelled } from '../../error.js'
 import { getRouteStoreArn, pruneStoreDeployments } from '../../formation/cloudfront-kvs.js'
 import {
 	listDeployments,
+	pruneDeploymentEndpoints,
 	pruneFunctionVersion,
 	PruneOptions,
 	pruneSiteVersions,
@@ -124,6 +125,12 @@ export const prune = (program: Command) => {
 									.flatMap(item => Object.entries(revisionsOf(item)))
 									.map(([name, revisionId]) => `${name}:${revisionId}`)
 							)
+
+							await pruneDeploymentEndpoints({
+								lambdaWeb,
+								functionNames: freshItems.flatMap(item => Object.keys(revisionsOf(item))),
+								survivingIds,
+							})
 
 							const liveRevisions = new Map<string, string | undefined>()
 
