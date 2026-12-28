@@ -16,8 +16,9 @@ type RunTaskOptions = {
   container: string;
   payload?: unknown;
   assignPublicIp?: boolean;
+  spot?: boolean;
 };
-declare const runTask: ({ client, cluster, taskDefinition, subnets, securityGroups, container, payload, assignPublicIp }: RunTaskOptions) => Promise<{
+declare const runTask: ({ client, cluster, taskDefinition, subnets, securityGroups, container, payload, assignPublicIp, spot }: RunTaskOptions) => Promise<{
   taskArn: string | undefined;
 }>;
 //#endregion

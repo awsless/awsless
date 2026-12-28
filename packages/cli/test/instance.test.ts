@@ -57,6 +57,60 @@ describe('instance', () => {
 		expect(target.input.maxCapacity).toBe(2)
 	})
 
+	it('replaces the tasks on deploy by default', () => {
+		const { app } = createTestApp({
+			stacks: [{ name: 'stack-1', instances: { worker: { code } } }],
+		})
+
+		const service = listResources(app, 'aws_ecs_service')[0]!
+
+		expect(service.input.deploymentMinimumHealthyPercent).toBe(0)
+		expect(service.input.deploymentMaximumPercent).toBe(100)
+	})
+
+	it('takes the count & deployment strategy from the app defaults', () => {
+		const { app } = createTestApp({
+			defaults: { instance: { count: 2, deploymentStrategy: 'rolling' } },
+			stacks: [{ name: 'stack-1', instances: { worker: { code } } }],
+		})
+
+		const service = listResources(app, 'aws_ecs_service')[0]!
+
+		expect(service.input.desiredCount).toBe(2)
+		expect(service.input.deploymentMinimumHealthyPercent).toBe(100)
+	})
+
+	it('prefers the instance options over the app defaults', () => {
+		const { app } = createTestApp({
+			defaults: { instance: { count: 2, deploymentStrategy: 'rolling' } },
+			stacks: [{ name: 'stack-1', instances: { worker: { code, count: 1, deploymentStrategy: 'replace' } } }],
+		})
+
+		const service = listResources(app, 'aws_ecs_service')[0]!
+
+		expect(service.input.desiredCount).toBe(1)
+		expect(service.input.deploymentMinimumHealthyPercent).toBe(0)
+	})
+
+	it('keeps the autoscaling target on the count with a rolling deploy', () => {
+		const { app } = createTestApp({
+			stacks: [{ name: 'stack-1', instances: { worker: { code, count: 3, deploymentStrategy: 'rolling' } } }],
+		})
+
+		const target = listResources(app, 'aws_appautoscaling_target')[0]!
+
+		expect(target.input.minCapacity).toBe(3)
+		expect(target.input.maxCapacity).toBe(3)
+	})
+
+	it.each([{ count: 0 }, { count: 1.5 }, { count: 11 }, { deploymentStrategy: 'blue-green' }])('rejects %o', options => {
+		expect(() =>
+			createTestApp({
+				stacks: [{ name: 'stack-1', instances: { worker: { code, ...options } } }],
+			})
+		).toThrow()
+	})
+
 	it('creates the roles & log group of the task', () => {
 		const { app } = createTestApp({
 			stacks: [{ name: 'stack-1', instances: { worker: { code, log: '3 days' } } }],

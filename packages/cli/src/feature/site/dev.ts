@@ -5,6 +5,7 @@ import { glob } from 'glob'
 import { spawnDevChild } from '../../dev/children.js'
 import { findFreePort, stopChild, stripAnsi } from '../../dev/util.js'
 import { DevContext } from '../../feature.js'
+import { getContentEncoding, getContentType } from '../../util/content.js'
 import { directories } from '../../util/path.js'
 import { formatRouteKey } from '../bundle/util/index.js'
 import { planStaticRoutes } from './static-routes.js'
@@ -251,6 +252,17 @@ export const siteOnDev = async (ctx: DevContext) => {
 						const file = Bun.file(path)
 
 						if (await file.exists()) {
+							const encoding = getContentEncoding(path)
+
+							if (encoding) {
+								return new Response(file, {
+									headers: {
+										'content-type': getContentType(path),
+										'content-encoding': encoding,
+									},
+								})
+							}
+
 							return new Response(file)
 						}
 

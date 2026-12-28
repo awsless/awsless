@@ -44,6 +44,7 @@ export type BuildTask = {
 	type: string
 	name: string
 	builder: Builder
+	order: number
 }
 
 export type BindEnv = {
@@ -147,8 +148,9 @@ export const createApp = (props: CreateAppProps) => {
 		...beforeContext,
 		onPermission: permissions.listen,
 		addPermission: permissions.add,
-		registerBuild(type, name, builder) {
-			builders.push({ stackName: stack.name, type, name, builder })
+		registerBuild(type, name, builder, props) {
+			builders.push({ stackName: stack.name, type, name, builder, order: props?.order ?? 0 })
+			builders.sort((a, b) => a.order - b.order)
 		},
 		registerConfig(name) {
 			configs.add(name)
