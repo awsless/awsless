@@ -13,6 +13,7 @@ import { createInvalidationForDistributionTenants } from '../../formation/cloudf
 import { getAccountId, getCredentials } from '../../util/aws.js'
 import { createKvsClient } from '../../util/kvs.js'
 import { generateGlobalAppId, getEventFunctionName } from '../../util/name.js'
+import { retrySocketErrors } from '../../util/socket-retry.js'
 import { createWorkSpace } from '../../util/workspace.js'
 import { layout } from '../ui/complex/layout.js'
 
@@ -28,13 +29,13 @@ export const createClients = async (appConfig: AppConfig) => {
 		accountId,
 		appId: generateGlobalAppId({ accountId, region, appName: appConfig.name }),
 		functionName: getEventFunctionName(appConfig.name),
-		dynamo: new DynamoDBClient({ credentials, region }),
-		lambda: new LambdaClient({ credentials, region }),
-		lambdaWeb: new LambdaWebClient({ credentials, region }),
+		dynamo: retrySocketErrors(new DynamoDBClient({ credentials, region })),
+		lambda: retrySocketErrors(new LambdaClient({ credentials, region })),
+		lambdaWeb: retrySocketErrors(new LambdaWebClient({ credentials, region })),
 		kvs: createKvsClient({ credentials, region }),
 		// CloudFront is a global service that only answers in us-east-1.
-		cloudfront: new CloudFrontClient({ credentials, region: 'us-east-1' }),
-		s3: new S3Client({ credentials, region }),
+		cloudfront: retrySocketErrors(new CloudFrontClient({ credentials, region: 'us-east-1' })),
+		s3: retrySocketErrors(new S3Client({ credentials, region })),
 	}
 }
 
