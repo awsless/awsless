@@ -27,6 +27,7 @@ import { AppConfig } from '../src/config/app'
 import { getDeploymentPinToken } from '../src/feature/router/deployment-pin'
 import { clearAwsCache } from '../src/util/aws'
 import {
+	AUTO_PRUNE_BATCH,
 	AUTO_PRUNE_KEEP,
 	claimDeployment,
 	Deployment,
@@ -605,7 +606,8 @@ describe('prune selection', () => {
 		]
 
 		expect(AUTO_PRUNE_KEEP).toBe(5)
-		expect(selectAutoPrunableDeployments(items, 'main-5').map(item => item.id)).toEqual(['main-1', 'feat-2'])
+		// the oldest go first
+		expect(selectAutoPrunableDeployments(items, 'main-5').map(item => item.id)).toEqual(['feat-2', 'main-1'])
 	})
 
 	it('should keep the deployments that went live last, after a rollback too', () => {
@@ -635,6 +637,29 @@ describe('prune selection', () => {
 		]
 
 		expect(selectAutoPrunableDeployments(items, 'main-2').map(item => item.id)).toEqual(['feat-2'])
+	})
+
+	it('should auto prune a big backlog in batches, oldest first', () => {
+		const old = Array.from({ length: 60 }, (_, index) =>
+			build({
+				id: `feat-${index}`,
+				branch: 'feat',
+				seq: index,
+				functionVersion: String(index),
+				promotedAt: '2026-01-01T00:00:00.000Z',
+				createdAt: subHours(new Date(), 100 - index).toISOString(),
+			})
+		)
+		const items = [
+			...old.toReversed(),
+			build({ id: 'main-1', functionVersion: '99', promotedAt: '2026-02-01T00:00:00.000Z' }),
+		]
+		const pruned = selectAutoPrunableDeployments(items, 'main-1')
+
+		expect(AUTO_PRUNE_BATCH).toBe(50)
+		expect(pruned).toHaveLength(50)
+		expect(pruned[0]!.id).toBe('feat-0')
+		expect(pruned.at(-1)!.id).toBe('feat-49')
 	})
 
 	it('should not auto prune without a live deployment', () => {

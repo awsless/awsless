@@ -288,6 +288,10 @@ const findRollbackTarget = (items: Deployment[], liveId: string | undefined) => 
 // right before it, so a rollback can go back more than one step.
 export const AUTO_PRUNE_KEEP = 5
 
+// The most a deploy prunes, oldest first. An app with years of deployments
+// catches up over a few deploys instead of holding the release lock for one.
+export const AUTO_PRUNE_BATCH = 50
+
 // What a deploy prunes after it went live: every deployment but the last ones
 // that went live. A deploy that hasn't gone live yet is never touched.
 export const selectAutoPrunableDeployments = (items: Deployment[], liveId: string | undefined, now = new Date()) => {
@@ -305,7 +309,10 @@ export const selectAutoPrunableDeployments = (items: Deployment[], liveId: strin
 			.map(item => item.id),
 	])
 
-	return items.filter(item => !kept.has(item.id) && !isDeploymentPending(item, now))
+	return items
+		.filter(item => !kept.has(item.id) && !isDeploymentPending(item, now))
+		.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+		.slice(0, AUTO_PRUNE_BATCH)
 }
 
 export const selectPrunableDeployments = (items: Deployment[], liveId: string | undefined, options: PruneOptions) => {
