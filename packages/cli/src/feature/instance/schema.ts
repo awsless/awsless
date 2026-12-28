@@ -176,6 +176,8 @@ export const InstanceDefaultSchema = z
 		environment: EnvironmentSchema.optional(),
 		permissions: PermissionsSchema.optional(),
 		healthCheck: HealthCheckSchema.optional(),
+		count: CountSchema.default(1),
+		deploymentStrategy: DeploymentStrategySchema.default('replace'),
 		log: LogSchema.prefault(true).transform(log => ({
 			retention: log.retention ?? days(7),
 		})),

@@ -109,7 +109,10 @@ export const bundleFeature = defineFeature({
 				minify: ctx.dev ? false : defaults.minify,
 				zip: !ctx.dev,
 				external: [...(defaults.external ?? []), ...layerPackages],
-			})
+			}),
+			// It inlines the build output of other features, like the
+			// SSR server code of the sites, so it must build last.
+			{ order: 2 }
 		)
 
 		// ------------------------------------------------------

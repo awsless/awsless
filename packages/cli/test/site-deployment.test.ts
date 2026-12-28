@@ -1,5 +1,6 @@
 import { mkdir, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
+import { brotliCompressSync } from 'zlib'
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createS3Provider } from '../src/formation/s3'
@@ -76,6 +77,26 @@ describe('S3 site deployment', () => {
 				.toSorted()
 		).toEqual(['v-next-version/app.js', 'v-next-version/index.html'])
 		expect(updated.state.version).toBe('next-version')
+	})
+
+	it('should upload a brotli file as the file inside it', async () => {
+		await writeFile(join(source, 'data.bin.br'), brotliCompressSync('data'))
+
+		const send = mockS3()
+		const provider = createS3Provider({ credentials, region: 'us-east-1' })
+		await provider.createResource({
+			type: 'site-deployment',
+			state: { bucket: 'site-bucket', source, version: 'v1' },
+		})
+
+		const uploads = sent(send, PutObjectCommand).map(command => command.input)
+
+		expect(uploads.find(upload => upload.Key === 'v-v1/data.bin.br')).toMatchObject({
+			ContentType: 'application/octet-stream',
+			ContentEncoding: 'br',
+			CacheControl: 'public, max-age=31536000, immutable',
+		})
+		expect(uploads.find(upload => upload.Key === 'v-v1/app.js')!.ContentEncoding).toBeUndefined()
 	})
 
 	it('should preserve the current version when it is unchanged', async () => {

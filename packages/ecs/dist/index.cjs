@@ -9,11 +9,11 @@ const ecsClient = (0, _awsless_utils.globalClient)(() => {
 });
 //#endregion
 //#region src/commands.ts
-const runTask = async ({ client = ecsClient(), cluster, taskDefinition, subnets, securityGroups, container, payload, assignPublicIp = true }) => {
+const runTask = async ({ client = ecsClient(), cluster, taskDefinition, subnets, securityGroups, container, payload, assignPublicIp = true, spot = false }) => {
 	const result = await client.send(new _aws_sdk_client_ecs.RunTaskCommand({
 		cluster,
 		taskDefinition,
-		launchType: "FARGATE",
+		capacityProviderStrategy: [{ capacityProvider: spot ? "FARGATE_SPOT" : "FARGATE" }],
 		networkConfiguration: { awsvpcConfiguration: {
 			subnets,
 			securityGroups,

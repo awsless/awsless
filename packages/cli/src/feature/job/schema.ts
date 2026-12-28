@@ -102,6 +102,12 @@ const StartupCommandSchema = z
 	.union([z.string().transform(v => [v]), z.string().array()])
 	.describe('Optional shell commands to run before the job executable is downloaded and started.')
 
+const SpotSchema = z
+	.boolean()
+	.describe(
+		'Run the job on Fargate Spot, at a discount. AWS can stop it with two minutes notice, so only use it for jobs that can run again.'
+	)
+
 const RemovedStorageSchema = z
 	.never({ error: 'The job persistentStorage option was removed, drop it from the config.' })
 	.optional()
@@ -115,6 +121,7 @@ const ASchema = z.object({
 	cpu: CpuSchema.optional(),
 	memorySize: MemorySizeSchema.optional(),
 	architecture: ArchitectureSchema.optional(),
+	spot: SpotSchema.default(false),
 	environment: EnvironmentSchema.optional(),
 	permissions: PermissionsSchema.optional(),
 	timeout: TimeoutSchema.prefault('30 minutes').describe(

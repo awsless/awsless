@@ -287,6 +287,8 @@ exec timeout --kill-after=10 ${toSeconds(props.timeout)} /root/program`,
 	variables.APP_ID = ctx.appId
 	variables.AWS_ACCOUNT_ID = ctx.accountId
 	variables.STACK = ctx.stackConfig.name
+	// The IPv4-only endpoints would send S3 downloads through the paid NAT gateway.
+	variables.AWS_USE_DUALSTACK_ENDPOINT = 'true'
 	// The bootstrap compares it against the persisted program.
 	variables.CODE_HASH = code.sourceHash
 

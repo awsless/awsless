@@ -1,3 +1,5 @@
+import { createServer } from 'node:http'
+import type { AddressInfo, Socket } from 'node:net'
 import { ClickHouseServer } from '@awsless/clickhouse-server'
 import { ClickHouseError, clickhouseClient } from '../src'
 
@@ -88,5 +90,45 @@ describe('clickhouseClient', () => {
 		await other.query('SELECT 1')
 
 		expect(calls).toBe(1)
+	})
+})
+
+// A frozen Lambda's timers stand still while the wall clock moves on, so a
+// connection the network dropped meanwhile still looks fresh to the driver.
+describe('clickhouseClient after a freeze', () => {
+	const usedSockets = new WeakSet<Socket>()
+	const server = createServer((request, response) => {
+		if (usedSockets.has(request.socket)) {
+			request.socket.resetAndDestroy()
+			return
+		}
+
+		usedSockets.add(request.socket)
+		request.resume().on('end', () => response.end())
+	})
+
+	beforeAll(async () => {
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+	})
+
+	afterAll(() => {
+		vi.restoreAllMocks()
+		server.closeAllConnections()
+		server.close()
+	})
+
+	it('opens a new connection instead of writing to the dropped one', async () => {
+		const client = clickhouseClient({
+			endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+			silent: true,
+		})
+
+		await client.insert('events', [{ id: 'a' }])
+
+		const thawedAt = Date.now() + 10 * 60 * 1000
+		vi.spyOn(Date, 'now').mockImplementation(() => thawedAt)
+
+		await client.insert('events', [{ id: 'b' }])
+		await client.close()
 	})
 })

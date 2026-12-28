@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto'
 import { runTask } from '@awsless/ecs'
 import { stringify } from '@awsless/json'
 import { putObject } from '@awsless/s3'
-import { kebabCase } from 'change-case'
+import { constantCase, kebabCase } from 'change-case'
 import { createProxy } from '../proxy.js'
 import { bindLocalResourceName, getApp } from './util.js'
 
@@ -43,6 +43,7 @@ export const Job: JobResources = /*@__PURE__*/ createProxy(stackName => {
 					payload: storedPayload,
 					// Jobs run in private subnets and reach the internet through the NAT gateway.
 					assignPublicIp: false,
+					spot: process.env[`JOB_${constantCase(jobName)}_SPOT`] === 'true',
 				})
 			},
 		}

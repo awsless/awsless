@@ -14,7 +14,11 @@ type RegisterBuild = (
 	//
 	type: string,
 	name: string,
-	builder: Builder
+	builder: Builder,
+	props?: {
+		// Lower builds first. Use it for a build that needs the output of others.
+		order?: number
+	}
 ) => void
 
 type RegisterConfig = (name: string) => void

@@ -11,6 +11,7 @@ export type RunTaskOptions = {
 	container: string
 	payload?: unknown
 	assignPublicIp?: boolean
+	spot?: boolean
 }
 
 export const runTask = async ({
@@ -22,12 +23,14 @@ export const runTask = async ({
 	container,
 	payload,
 	assignPublicIp = true,
+	spot = false,
 }: RunTaskOptions) => {
 	const result = await client.send(
 		new RunTaskCommand({
 			cluster,
 			taskDefinition,
-			launchType: 'FARGATE',
+			// Spot runs on spare capacity at a discount, and AWS can stop the task with two minutes notice.
+			capacityProviderStrategy: [{ capacityProvider: spot ? 'FARGATE_SPOT' : 'FARGATE' }],
 			networkConfiguration: {
 				awsvpcConfiguration: {
 					subnets,
