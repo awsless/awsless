@@ -1,12 +1,17 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { spawnSync } from 'child_process'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { findInputDeps, getMeta } from '@terraforge/core'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { build, BuildProps } from '../src/build'
+import { findInputDeps, getMeta, resolveInputs } from '@terraforge/core'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { build, BuildProps, getBuildPath } from '../src/build'
+import { getSiteAssetPrefix } from '../src/feature/site/asset-dir'
 import { planStaticRoutes } from '../src/feature/site/static-routes'
 import { directories, setRoot } from '../src/util/path'
 import { createTestApp, listResources } from './_kit'
+
+// The cache key hashes with bun, & the tests run on node.
+vi.mock('../src/util/cache.js', () => ({ generateCacheKey: async () => 'source' }))
 
 const code = { file: { nocheck: './echo.ts' } }
 
@@ -118,7 +123,9 @@ describe('site ssr', () => {
 		const ownEndpoint = metas.find(
 			meta =>
 				meta.type === 'web-function-deployment-endpoint' &&
-				findInputDeps(meta.input.functionName).some(dep => dep.input.functionName === 'test-app--stack-1--site--web')
+				findInputDeps(meta.input.functionName).some(
+					dep => dep.input.functionName === 'test-app--stack-1--site--web'
+				)
 		)!
 
 		expect(findInputDeps(routes.input.routes)).toContain(ownEndpoint)
@@ -287,5 +294,177 @@ describe('site static routes', () => {
 		})
 		expect(plan.dirs).toStrictEqual([])
 		expect(plan.catchAll).toBe('/docs/*.')
+	})
+})
+
+describe('site build asset dir', () => {
+	const previousRoot = directories.root
+	const previousEnv = { ...process.env }
+	let root: string
+
+	beforeAll(async () => {
+		root = await mkdtemp(join(tmpdir(), 'awsless-site-build-'))
+		setRoot(root)
+
+		// The build reads the deployer's credentials.
+		process.env.AWS_ACCESS_KEY_ID = 'test'
+		process.env.AWS_SECRET_ACCESS_KEY = 'test'
+
+		// The tests run on node, the cli spawns its builds with bun.
+		vi.stubGlobal('Bun', {
+			spawn: (command: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => {
+				const result = spawnSync(command[0]!, command.slice(1), options)
+
+				return {
+					stdout: new Response(result.stdout).body,
+					stderr: new Response(result.stderr).body,
+					exited: Promise.resolve(result.status),
+					exitCode: result.status,
+					signalCode: result.signal,
+				}
+			},
+		})
+
+		await mkdir(join(root, 'stack-1/src'), { recursive: true })
+		await writeFile(join(root, 'stack-1/src/app.ts'), 'export {}')
+	})
+
+	afterAll(async () => {
+		vi.unstubAllGlobals()
+		setRoot(previousRoot)
+		process.env = previousEnv
+		await rm(root, { recursive: true, force: true })
+	})
+
+	// A build like a vite or sveltekit one set up with the asset dir, or one that ignores it.
+	const writeBuild = async (useAssetDir: boolean) => {
+		await rm(join(root, 'stack-1/dist'), { recursive: true, force: true })
+		await rm(join(root, '.awsless'), { recursive: true, force: true })
+		await writeFile(
+			join(root, 'stack-1/build.sh'),
+			[
+				'mkdir -p dist/images',
+				'echo page > dist/index.html',
+				'echo logo > dist/images/logo.png',
+				...(useAssetDir
+					? ['mkdir -p "dist/$AWSLESS_ASSET_DIR"', 'echo app > "dist/$AWSLESS_ASSET_DIR/app.js"']
+					: []),
+			].join('\n')
+		)
+	}
+
+	const deploy = async (path = '/') => {
+		const { app, builders, ready } = createTestApp({
+			defaults: { router: { main: {} } },
+			stacks: [
+				{
+					name: 'stack-1',
+					sites: {
+						web: {
+							router: 'main',
+							path,
+							build: { command: '/bin/sh build.sh', cacheKey: { nocheck: join(root, 'stack-1/src') } },
+							static: { nocheck: join(root, 'stack-1/dist') },
+						},
+					},
+				},
+			],
+		})
+
+		for (const type of ['site', 'site-static']) {
+			const { name, builder } = builders.find(builder => builder.type === type)!
+			await build(type, name, builder, {} as BuildProps)
+		}
+
+		ready()
+
+		// Stand in for the deploy, which fills in the bucket's outputs.
+		for (const bucket of listResources(app, 'aws_s3_bucket')) {
+			bucket.resolve({ bucket: 'assets', bucketRegionalDomainName: 'assets.s3.amazonaws.com' })
+		}
+
+		const [deployment] = listResources(app, 'site-deployment')
+		const version = (await deployment!.input.version) as string
+		deployment!.resolve({ version })
+
+		const [routeDeployment] = listResources(app, 'route-deployment')
+		const routes = (await resolveInputs(routeDeployment!.input.routes)) as { key: string; value: string }[]
+		const buildId = (
+			await readFile(getBuildPath('site', 'test-app--stack-1--site--web', 'BUILD_ID'), 'utf8')
+		).trim()
+
+		return {
+			buildId,
+			version,
+			routes: Object.fromEntries(routes.map(route => [route.key, JSON.parse(route.value)])),
+		}
+	}
+
+	const prefix = getSiteAssetPrefix('stack-1', 'web')
+
+	it('should name the folder after a build that put its files in its asset dir', async () => {
+		await writeBuild(true)
+
+		const { buildId, version, routes } = await deploy()
+
+		expect(buildId).toMatch(/^[0-9a-f]{12}$/)
+		expect(version).toBe(buildId)
+		await expect(readFile(join(root, `stack-1/dist/${prefix}/${buildId}/app.js`), 'utf8')).resolves.toBe('app\n')
+
+		// Only the build route covers the asset dir, so no live folder can stand in for it.
+		const route = routes[`main:/${prefix}/*`]
+		expect(routes[`main:/${prefix}/*.`]).toBeUndefined()
+		expect(route).toMatchObject({ type: 's3' })
+
+		const rewrite = (url: string) => url.replace(new RegExp(route.rewrite.regex), route.rewrite.to)
+
+		// Any build's files, the old ones included, come from that build's own folder.
+		expect(rewrite(`/${prefix}/${buildId}/app.js`)).toBe(
+			`/site/stack-1/web/v-${buildId}/${prefix}/${buildId}/app.js`
+		)
+		expect(rewrite(`/${prefix}/0123456789ab/chunk.js`)).toBe(
+			`/site/stack-1/web/v-0123456789ab/${prefix}/0123456789ab/chunk.js`
+		)
+	})
+
+	it('should give every fresh build a new id', async () => {
+		await writeBuild(true)
+		const first = await deploy()
+
+		await writeBuild(true)
+		const second = await deploy()
+
+		expect(second.buildId).not.toBe(first.buildId)
+		expect(second.version).toBe(second.buildId)
+	})
+
+	it('should keep the content hash for a build that ignores the asset dir', async () => {
+		await writeBuild(false)
+
+		const { buildId, version } = await deploy()
+
+		expect(version).toMatch(/^[0-9a-f]{40}$/)
+		expect(version).not.toBe(buildId)
+	})
+
+	it('should send the build files of a site on a sub path to their build', async () => {
+		await writeBuild(true)
+
+		const { buildId, routes } = await deploy('/docs')
+		const [buildRoute, assetRoute] = routes['main:/docs/*.']
+
+		expect(new RegExp(buildRoute.match).test(`/docs/${prefix}/${buildId}/app.js`)).toBe(true)
+		expect(new RegExp(buildRoute.match).test('/docs/images/logo.png')).toBe(false)
+		expect(
+			`/docs/${prefix}/0123456789ab/app.js`.replace(new RegExp(buildRoute.rewrite.regex), buildRoute.rewrite.to)
+		).toBe(`/site/stack-1/web/v-0123456789ab/${prefix}/0123456789ab/app.js`)
+		expect(assetRoute.rewrite.to).toBe(`/site/stack-1/web/v-${buildId}/$1`)
+	})
+
+	it('should give every site an asset dir of its own', () => {
+		expect(getSiteAssetPrefix('stack-1', 'web')).toBe(prefix)
+		expect(getSiteAssetPrefix('stack-1', 'admin')).not.toBe(prefix)
+		expect(getSiteAssetPrefix('stack-2', 'web')).not.toBe(prefix)
+		expect(prefix).toMatch(/^_dpl-[0-9a-f]{8}$/)
 	})
 })

@@ -1,3 +1,5 @@
+import { existsSync } from 'fs'
+import { readFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { Group } from '@terraforge/core'
 import { getBuildPath } from '../../build/index.js'
@@ -13,9 +15,24 @@ import { getFeatureFolder } from '../asset/index.js'
 import { formatRouteKey, registerBundleFunction, ROUTE_HEADER } from '../bundle/util/index.js'
 import { createStandaloneWebFunction, isStandaloneWebFunction } from '../function/util/index.js'
 import { Route } from '../router/route.js'
+import {
+	ASSET_DIR_ENV,
+	createSiteBuildId,
+	formatSiteAssetDir,
+	formatSiteAssetRewrite,
+	getSiteAssetPrefix,
+} from './asset-dir.js'
 import { binPath, siteOnDev } from './dev.js'
 import { hashStaticFiles, listStaticFiles } from './static-files.js'
 import { planStaticRoutes } from './static-routes.js'
+
+const readBuildId = async (name: string) => {
+	try {
+		return (await readFile(getBuildPath('site', name, 'BUILD_ID'), 'utf8')).trim()
+	} catch {
+		return
+	}
+}
 
 export const siteFeature = defineFeature({
 	name: 'site',
@@ -33,6 +50,7 @@ export const siteFeature = defineFeature({
 
 			const addRoutes = ctx.shared.entry('router', 'addRoutes', props.router)
 			const routeKey = props.path.endsWith('/') ? `${props.path}*` : `${props.path}/*`
+			const assetPrefix = getSiteAssetPrefix(ctx.stack.name, id)
 
 			// ------------------------------------------------------------
 			// Build your site
@@ -46,6 +64,7 @@ export const siteFeature = defineFeature({
 					const fingerprint = await generateCacheKey(buildProps.cacheKey)
 
 					return build(fingerprint, async write => {
+						const buildId = createSiteBuildId()
 						const credentialProvider = await getCredentials(ctx.appConfig.profile)
 						const credentials = await credentialProvider()
 
@@ -67,6 +86,8 @@ export const siteFeature = defineFeature({
 							AWS_ACCESS_KEY_ID: credentials.accessKeyId,
 							AWS_SECRET_ACCESS_KEY: credentials.secretAccessKey,
 							AWS_SESSION_TOKEN: credentials.sessionToken,
+
+							[ASSET_DIR_ENV]: formatSiteAssetDir(assetPrefix, buildId),
 						}
 
 						// Vitest stamps these on the whole CLI process during
@@ -108,6 +129,7 @@ export const siteFeature = defineFeature({
 						}
 
 						await write('HASH', fingerprint)
+						await write('BUILD_ID', buildId)
 
 						return {
 							size: 'n/a',
@@ -188,6 +210,20 @@ export const siteFeature = defineFeature({
 						'site-static',
 						name,
 						async build => {
+							// A build that put its files in its asset dir names its own
+							// folder, since that's the folder its urls point at.
+							const buildId = props.build ? await readBuildId(name) : undefined
+
+							if (buildId && existsSync(join(staticDir, formatSiteAssetDir(assetPrefix, buildId)))) {
+								return build(buildId, async write => {
+									await write('HASH', buildId)
+
+									return {
+										size: 'n/a',
+									}
+								})
+							}
+
 							const { hash, size } = await hashStaticFiles(staticDir)
 
 							return build(hash, async write => {
@@ -216,8 +252,20 @@ export const siteFeature = defineFeature({
 							version,
 						})
 
-						const staticRoutes: Record<string, Route> = {}
+						const staticRoutes: Record<string, Route | Route[]> = {}
 						const plan = planStaticRoutes(files, props.path)
+
+						// The same in every deployment, so any of them serves any build's files.
+						const buildRewrite = formatSiteAssetRewrite({
+							sitePath: props.path,
+							prefix: assetPrefix,
+							folder,
+						})
+						const buildRoute: Route = {
+							type: 's3',
+							domainName: bucket.regionalDomainName,
+							rewrite: buildRewrite,
+						}
 
 						for (const [routeFileKey, file] of Object.entries(plan.files)) {
 							staticRoutes[routeFileKey] = {
@@ -237,12 +285,23 @@ export const siteFeature = defineFeature({
 							},
 						}
 
+						const buildRouteKey = join(props.path, assetPrefix, '*')
+
 						for (const routeDirKey of plan.dirs) {
+							// The build's own dir only holds the live build, the build route has them all.
+							if (props.build && routeDirKey === `${buildRouteKey}.`) {
+								continue
+							}
+
 							staticRoutes[routeDirKey] = assetRoute
 						}
 
 						if (plan.catchAll) {
-							staticRoutes[plan.catchAll] = assetRoute
+							staticRoutes[plan.catchAll] = props.build
+								? [{ ...buildRoute, match: buildRewrite.regex }, assetRoute]
+								: assetRoute
+						} else if (props.build) {
+							staticRoutes[buildRouteKey] = buildRoute
 						}
 
 						addRoutes(staticRoutes, { dependsOn: [deployment, bucket.policy] })

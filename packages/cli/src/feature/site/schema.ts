@@ -18,7 +18,12 @@ export const SitesSchema = z
 					command: z
 						.string()
 						.describe(
-							`Specifies the files and directories to generate the cache key for your custom build command.`
+							[
+								'The command that builds your site.',
+								'It gets an AWSLESS_ASSET_DIR env var, a folder path unique to every build.',
+								"Point your bundler's asset dir at it (kit.appDir in SvelteKit, build.assetsDir in Vite),",
+								'so pages that were open before a deploy can still load their own files.',
+							].join(' ')
 						),
 					cacheKey: z
 						.union([LocalEntrySchema.transform(v => [v]), LocalEntrySchema.array()])
