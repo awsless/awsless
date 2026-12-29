@@ -8,6 +8,21 @@ const git = (command: string) => {
 	}
 }
 
+const lines = (output?: string) => {
+	return (output ?? '').split('\n').map(line => line.trim())
+}
+
+// A detached checkout of a branch's tip, like a worktree made with --detach,
+// still deploys as that branch, a local one before one of a remote.
+const branchAtHead = () => {
+	const names = [
+		...lines(git(`branch --points-at HEAD --format='%(refname:short)'`)),
+		...lines(git(`branch --remotes --points-at HEAD --format='%(refname:lstrip=3)'`)),
+	]
+
+	return names.find(name => name && name !== 'HEAD' && !name.startsWith('('))
+}
+
 // CI checks a pull request out as a detached ref, where git only reports 'HEAD'.
 export const currentBranch = () => {
 	const branch = git('rev-parse --abbrev-ref HEAD')
@@ -21,7 +36,7 @@ export const currentBranch = () => {
 		process.env.GITHUB_REF_NAME ||
 		process.env.CI_COMMIT_REF_NAME ||
 		process.env.BRANCH_NAME ||
-		branch
+		(branch && (branchAtHead() ?? 'detached'))
 	)
 }
 
