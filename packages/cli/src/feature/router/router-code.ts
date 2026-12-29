@@ -606,10 +606,16 @@ async function handler(event) {
 
 	let result = await findRoute(path, request.method, prefix);
 
-	// Only a pinned page's files stay on its deployment. Code always runs live,
-	// so a fix reaches every open page & a forged pin can't reach old code.
-	if (table !== live[0] && (!result || result.route.type !== 's3')) {
+	// Only a pinned page's files stay on its deployment, never its code or live files
+	// (SvelteKit's version.json), so open pages see fixes & a forged pin can't reach old code.
+	if (table !== live[0] && (!result || result.route.type !== 's3' || result.route.live)) {
+		const pinned = result;
 		result = await findRoute(path, request.method, live[0] + ':' + router + ':');
+
+		// A live deployment without the file still serves the page its own copy.
+		if (!result && pinned && pinned.route.live) {
+			result = pinned;
+		}
 	}
 
 	if(!result) {

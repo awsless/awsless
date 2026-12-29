@@ -15,7 +15,7 @@ import { createStandaloneWebFunction, isStandaloneWebFunction } from '../functio
 import { Route } from '../router/route.js'
 import { binPath, siteOnDev } from './dev.js'
 import { hashStaticFiles, listStaticFiles } from './static-files.js'
-import { planStaticRoutes } from './static-routes.js'
+import { findVersionFiles, planStaticRoutes } from './static-routes.js'
 
 export const siteFeature = defineFeature({
 	name: 'site',
@@ -235,6 +235,15 @@ export const siteFeature = defineFeature({
 								regex: `^${pathPattern}/?(.*)$`,
 								to: $interpolate`/${folder}v-${deployment.version}/$1`,
 							},
+						}
+
+						for (const file of findVersionFiles(files)) {
+							staticRoutes[join(props.path, file)] = {
+								type: 's3',
+								domainName: bucket.regionalDomainName,
+								rewrite: { to: $interpolate`/${folder}v-${deployment.version}/${file}` },
+								live: true,
+							}
 						}
 
 						for (const routeDirKey of plan.dirs) {
