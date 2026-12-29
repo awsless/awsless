@@ -52,6 +52,7 @@ import {
 	getWebFunctionName,
 	WEB_FUNCTION_ENDPOINT_NAME,
 } from './name.js'
+import { retrySocketErrors } from './socket-retry.js'
 import {
 	deleteEndpoint,
 	getEndpointRevisionId,
@@ -388,20 +389,24 @@ export const selectPrunableVersions = async (props: {
 	functionName: string
 	survivingIds: Set<string>
 }) => {
-	const prunable: string[] = []
+	// One listing of all aliases: asking per version costs a call for every
+	// version, & a backlog of deployments leaves thousands.
+	const referenced = new Set<string>()
 
-	for (const version of await listLambdaVersions(props.lambda, props.functionName)) {
-		const aliases = await listLambdaAliases(props.lambda, props.functionName, version)
-		const referenced = aliases.some(
-			alias => alias.Name === LIVE_LAMBDA_ALIAS || (alias.Name && props.survivingIds.has(alias.Name))
-		)
-
-		if (!referenced) {
-			prunable.push(version)
+	for (const alias of await listLambdaAliases(props.lambda, props.functionName)) {
+		if (alias.Name === LIVE_LAMBDA_ALIAS || (alias.Name && props.survivingIds.has(alias.Name))) {
+			for (const version of [
+				alias.FunctionVersion,
+				...Object.keys(alias.RoutingConfig?.AdditionalVersionWeights ?? {}),
+			]) {
+				if (version) {
+					referenced.add(version)
+				}
+			}
 		}
 	}
 
-	return prunable
+	return (await listLambdaVersions(props.lambda, props.functionName)).filter(version => !referenced.has(version))
 }
 
 // A revision can't be deleted while an endpoint serves it, so prune deletes
@@ -887,11 +892,11 @@ const activateDeployment = async (props: { appConfig: AppConfig; id?: string; re
 	const credentials = await getCredentials(props.appConfig.profile)
 	const accountId = await getAccountId(credentials, region)
 	const appId = generateGlobalAppId({ accountId, region, appName: props.appConfig.name })
-	const cloudfront = new CloudFrontClient({ credentials, region: 'us-east-1' })
+	const cloudfront = retrySocketErrors(new CloudFrontClient({ credentials, region: 'us-east-1' }))
 	const kvs = createKvsClient({ credentials, region })
-	const lambda = new LambdaClient({ credentials, region })
-	const lambdaWeb = new LambdaWebClient({ credentials, region })
-	const dynamo = new DynamoDBClient({ credentials, region })
+	const lambda = retrySocketErrors(new LambdaClient({ credentials, region }))
+	const lambdaWeb = retrySocketErrors(new LambdaWebClient({ credentials, region }))
+	const dynamo = retrySocketErrors(new DynamoDBClient({ credentials, region }))
 	const functionName = getEventFunctionName(props.appConfig.name)
 
 	const id = props.id ?? (await previousDeploymentId({ lambda, dynamo, appId, functionName }))

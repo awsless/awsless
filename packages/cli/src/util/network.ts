@@ -9,7 +9,7 @@ import { deferWhileStopping } from './graceful-stop.js'
 
 // Go errors from the terraform providers & node / bun socket errors.
 const NETWORK_ERROR =
-	/no such host|dial tcp|connection reset|connection refused|network is unreachable|i\/o timeout|TLS handshake timeout|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|socket hang up|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|Unable to connect/
+	/no such host|dial tcp|connection reset|connection refused|network is unreachable|i\/o timeout|TLS handshake timeout|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|ERR_SOCKET_CLOSED|socket hang up|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|Unable to connect/
 
 // Failures before the request left the machine, so AWS never saw it.
 const UNSENT_ERROR =

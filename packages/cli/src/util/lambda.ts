@@ -90,7 +90,7 @@ export const listLambdaVersions = async (lambda: LambdaClient, functionName: str
 	return versions
 }
 
-export const listLambdaAliases = async (lambda: LambdaClient, functionName: string, functionVersion: string) => {
+export const listLambdaAliases = async (lambda: LambdaClient, functionName: string, functionVersion?: string) => {
 	const aliases = []
 	let marker: string | undefined
 

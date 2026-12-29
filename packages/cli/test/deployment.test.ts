@@ -311,9 +311,13 @@ const mockAws = (rows: Deployment[] = [], functionVersions: Record<string, strin
 		}
 
 		if (command instanceof ListAliasesCommand) {
-			const names = functionVersions[command.input.FunctionVersion!] ?? []
+			const version = command.input.FunctionVersion
 
-			return { Aliases: names.map(name => ({ Name: name })) }
+			return {
+				Aliases: Object.entries(functionVersions)
+					.filter(([key]) => !version || key === version)
+					.flatMap(([key, names]) => names.map(name => ({ Name: name, FunctionVersion: key }))),
+			}
 		}
 
 		if (command instanceof ListFunctionsCommand) {
@@ -686,6 +690,21 @@ describe('prune selection', () => {
 		// Version 1 backs the live alias, version 3 backs a surviving
 		// deployment & version 9 is an orphan without any alias.
 		expect(versions).toEqual(['2', '9'])
+
+		vi.restoreAllMocks()
+	})
+
+	it("should list a function's aliases once, however many versions it has", async () => {
+		mockAws([], Object.fromEntries(Array.from({ length: 200 }, (_, i) => [String(i + 1), [`main-${i + 1}`]])))
+		const { lambda } = clients()
+		const send = vi.mocked(LambdaClient.prototype.send)
+
+		const versions = await selectPrunableVersions({ lambda, functionName, survivingIds: new Set(['main-200']) })
+		const listings = send.mock.calls.filter(([command]) => command instanceof ListAliasesCommand)
+
+		expect(versions).toHaveLength(199)
+		expect(listings).toHaveLength(1)
+		expect((listings[0]![0] as ListAliasesCommand).input.FunctionVersion).toBeUndefined()
 
 		vi.restoreAllMocks()
 	})

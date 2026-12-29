@@ -24,6 +24,7 @@ describe('network errors', () => {
 		expect(isNetworkError(offline())).toBe(true)
 		expect(isNetworkError(Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' }))).toBe(true)
 		expect(isNetworkError(new Error('wrapped', { cause: offline() }))).toBe(true)
+		expect(isNetworkError(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))).toBe(true)
 		expect(
 			isNetworkError(
 				Object.assign(new Error('getaddrinfo ENOTFOUND dynamodb.eu-west-1.amazonaws.com'), {
