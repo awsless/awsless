@@ -43,6 +43,7 @@ import {
 	upsertLambdaAlias,
 } from './lambda.js'
 import {
+	formatDeploymentEndpointName,
 	formatGlobalResourceName,
 	generateGlobalAppId,
 	getAppNamePrefix,
@@ -50,7 +51,13 @@ import {
 	getWebFunctionName,
 	WEB_FUNCTION_ENDPOINT_NAME,
 } from './name.js'
-import { getEndpointRevisionId, hasWebFunctionRevision, setEndpointRevisionId } from './web-function.js'
+import {
+	deleteEndpoint,
+	getEndpointRevisionId,
+	hasWebFunctionRevision,
+	listEndpointNames,
+	setEndpointRevisionId,
+} from './web-function.js'
 import { createDeploymentBackends, getAppReleaseLockUrn } from './workspace.js'
 
 // ------------------------------------------------------------
@@ -353,6 +360,25 @@ export const selectPrunableVersions = async (props: {
 	}
 
 	return prunable
+}
+
+// A revision can't be deleted while an endpoint serves it, so prune deletes
+// the endpoints first. Those of deployments the manifest no longer knows,
+// from an interrupted deploy or prune, go along.
+export const pruneDeploymentEndpoints = async (props: {
+	lambdaWeb: LambdaWebClient
+	functionNames: Iterable<string>
+	survivingIds: Iterable<string>
+}) => {
+	const kept = new Set([WEB_FUNCTION_ENDPOINT_NAME, ...Array.from(props.survivingIds, formatDeploymentEndpointName)])
+
+	for (const functionName of new Set(props.functionNames)) {
+		for (const endpointName of await listEndpointNames(props.lambdaWeb, functionName)) {
+			if (!kept.has(endpointName)) {
+				await deleteEndpoint(props.lambdaWeb, functionName, endpointName)
+			}
+		}
+	}
 }
 
 // Every site deploy uploads its files under a content-hashed
@@ -698,7 +724,17 @@ export const promoteDeployment = async (props: {
 			})
 		}
 
-		// The web function's endpoint flips with the routes it serves.
+		// The route tables call each deployment's own endpoints, so this one
+		// flip moves a page & its assets together.
+		for (const store of stores) {
+			if (activeRoutes.get(store.arn)?.id !== store.deployment.id) {
+				flippedStores.push(store)
+				await setActiveRouteDeployment(props.kvs, store.arn, store.deployment)
+			}
+		}
+
+		// The live endpoints only serve route tables from before deployments
+		// had endpoints of their own, so they follow the routes.
 		if (webFunctionRevisionId) {
 			previousWebFunctionRevisionId = await getEndpointRevisionId(
 				props.lambdaWeb,
@@ -728,13 +764,6 @@ export const promoteDeployment = async (props: {
 				}
 
 				await setEndpointRevisionId(props.lambdaWeb, name, WEB_FUNCTION_ENDPOINT_NAME, revisionId)
-			}
-		}
-
-		for (const store of stores) {
-			if (activeRoutes.get(store.arn)?.id !== store.deployment.id) {
-				flippedStores.push(store)
-				await setActiveRouteDeployment(props.kvs, store.arn, store.deployment)
 			}
 		}
 

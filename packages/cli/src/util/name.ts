@@ -47,8 +47,17 @@ export const getWebFunctionName = (appName: string) => {
 	})
 }
 
-// The web function's one endpoint, which every router calls.
+// The endpoint promotion moves to the live revision. Route tables written
+// before deployments had endpoints of their own still call it.
 export const WEB_FUNCTION_ENDPOINT_NAME = 'router'
+
+// A deployment's own endpoint on a web function, which its route tables call,
+// so a promotion moves the html & its assets in one route table flip.
+// A deployment id ('<branch>-<seq>') never equals the live endpoint's name.
+export const formatDeploymentEndpointName = (deploymentId: string) => {
+	// Endpoint names stop at 64 characters, a branch name doesn't.
+	return deploymentId.length <= 64 ? deploymentId : `${deploymentId.slice(0, 53)}-${shortId(deploymentId)}`
+}
 
 export const formatLocalResourceName = (opt: {
 	appName: string

@@ -28,6 +28,7 @@ const WEB_FUNCTION_RESOURCE_TYPES = [
 	'aws_lambdaweb_function',
 	'aws_lambdaweb_function_revision',
 	'aws_lambdaweb_function_endpoint',
+	'web-function-deployment-endpoint',
 	'aws_lambdaweb_resource_policy',
 	'aws_lambdacore_network_connector',
 	'web-function-live-revision',
@@ -57,15 +58,30 @@ describe('router web function', () => {
 		expect(listResources(app, 'aws_cloudfront_origin_access_control')).toEqual([])
 	})
 
-	it('should name the endpoint in the route table and wait for its revision & policy', () => {
+	it("should name the deployment's own endpoint in the route table and wait for it", () => {
 		const { app } = createWebApp()
 		const deployment = listResources(app, 'route-deployment')[0]!
-		const endpoint = listResources(app, 'aws_lambdaweb_function_endpoint')[0]!
+		const endpoint = listResources(app, 'web-function-deployment-endpoint')[0]!
+		const liveEndpoint = listResources(app, 'aws_lambdaweb_function_endpoint')[0]!
 
 		expect(findInputDeps(deployment.input.routes)).toContain(endpoint)
+		expect(findInputDeps(deployment.input.routes)).not.toContain(liveEndpoint)
 		expect(deployment.config?.dependsOn?.map(dependency => getMeta(dependency).type)).toEqual(
-			expect.arrayContaining(['aws_lambdaweb_function_revision', 'aws_lambdaweb_resource_policy'])
+			expect.arrayContaining([
+				'aws_lambdaweb_function_revision',
+				'web-function-deployment-endpoint',
+				'aws_lambdaweb_resource_policy',
+			])
 		)
+	})
+
+	it('should give every deployment an endpoint on its own revision', () => {
+		const { app } = createWebApp({ deploymentId: 'main-7' })
+		const endpoint = listResources(app, 'web-function-deployment-endpoint')[0]!
+		const revision = listResources(app, 'aws_lambdaweb_function_revision')[0]!
+
+		expect(endpoint.input.endpointName).toBe('main-7')
+		expect(findInputDeps(endpoint.input.revisionId)).toEqual([revision])
 	})
 
 	it('should run a copy of the bundle with its code & role', () => {
@@ -191,7 +207,7 @@ describe('web function defaults & a route of its own', () => {
 			meta => meta.input.functionName !== 'test-app--bundle--web'
 		)!
 		const service = serviceOf(app, own.input.functionName)
-		const endpoint = listResources(app, 'aws_lambdaweb_function_endpoint').find(meta =>
+		const endpoint = listResources(app, 'web-function-deployment-endpoint').find(meta =>
 			findInputDeps(meta.input.functionName).includes(own)
 		)!
 
@@ -476,7 +492,7 @@ describe('router event function routes', () => {
 		const deployment = listResources(result.app, 'route-deployment')[0]!
 		const types = findInputDeps(deployment.input.routes).map(meta => meta.type)
 
-		expect(types).toEqual(expect.arrayContaining(['function-deployment', 'aws_lambdaweb_function_endpoint']))
+		expect(types).toEqual(expect.arrayContaining(['function-deployment', 'web-function-deployment-endpoint']))
 		expect(deployment.config?.dependsOn?.map(dependency => getMeta(dependency).type)).toEqual(
 			expect.arrayContaining(['aws_lambda_alias', 'aws_lambdaweb_resource_policy'])
 		)
