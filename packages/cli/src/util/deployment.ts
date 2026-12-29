@@ -23,6 +23,7 @@ import { StateBackend } from '@terraforge/core'
 import { isAfter, isBefore, subHours } from 'date-fns'
 import { AppConfig } from '../config/app.js'
 import { ExpectedError } from '../error.js'
+import { getDeploymentPinToken } from '../feature/router/deployment-pin.js'
 import {
 	getRouteStoreArn,
 	readActiveDeploymentId,
@@ -51,6 +52,7 @@ import {
 	getWebFunctionName,
 	WEB_FUNCTION_ENDPOINT_NAME,
 } from './name.js'
+import { retrySocketErrors } from './socket-retry.js'
 import {
 	deleteEndpoint,
 	getEndpointRevisionId,
@@ -271,12 +273,53 @@ export const isDeploymentBusy = (item: Deployment, now = new Date()) => {
 	return !item.functionVersion && isAfter(new Date(item.createdAt), subHours(now, BUSY_WINDOW_HOURS))
 }
 
+// A deploy that finished but hasn't gone live yet is about to, so only an old one counts as abandoned.
+const isDeploymentPending = (item: Deployment, now: Date) => {
+	return !item.promotedAt && isAfter(new Date(item.createdAt), subHours(now, BUSY_WINDOW_HOURS))
+}
+
+// The newest promoted deployment besides the live one, which a rollback goes back to.
+const findRollbackTarget = (items: Deployment[], liveId: string | undefined) => {
+	return items
+		.filter(item => item.promotedAt && item.id !== liveId)
+		.toSorted((a, b) => b.promotedAt!.localeCompare(a.promotedAt!))[0]
+}
+
+// How many deployments a deploy keeps: the live one & the ones that were live
+// right before it, so a rollback can go back more than one step.
+export const AUTO_PRUNE_KEEP = 5
+
+// The most a deploy prunes, oldest first. An app with years of deployments
+// catches up over a few deploys instead of holding the release lock for one.
+export const AUTO_PRUNE_BATCH = 50
+
+// What a deploy prunes after it went live: every deployment but the last ones
+// that went live. A deploy that hasn't gone live yet is never touched.
+export const selectAutoPrunableDeployments = (items: Deployment[], liveId: string | undefined, now = new Date()) => {
+	// Without a live deployment, there's no telling which ones were live last.
+	if (!liveId) {
+		return []
+	}
+
+	const kept = new Set([
+		liveId,
+		...items
+			.filter(item => item.promotedAt && item.id !== liveId)
+			.toSorted((a, b) => b.promotedAt!.localeCompare(a.promotedAt!))
+			.slice(0, AUTO_PRUNE_KEEP - 1)
+			.map(item => item.id),
+	])
+
+	return items
+		.filter(item => !kept.has(item.id) && !isDeploymentPending(item, now))
+		.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+		.slice(0, AUTO_PRUNE_BATCH)
+}
+
 export const selectPrunableDeployments = (items: Deployment[], liveId: string | undefined, options: PruneOptions) => {
 	// The live deployment & the newest other promoted deployment
 	// always survive, so a rollback keeps a target.
-	const rollbackTarget = items
-		.filter(item => item.promotedAt && item.id !== liveId)
-		.toSorted((a, b) => b.promotedAt!.localeCompare(a.promotedAt!))[0]
+	const rollbackTarget = findRollbackTarget(items, liveId)
 
 	const keep = Math.max(1, options.keep)
 	const mainSlug = slugifyBranch(options.main)
@@ -346,20 +389,24 @@ export const selectPrunableVersions = async (props: {
 	functionName: string
 	survivingIds: Set<string>
 }) => {
-	const prunable: string[] = []
+	// One listing of all aliases: asking per version costs a call for every
+	// version, & a backlog of deployments leaves thousands.
+	const referenced = new Set<string>()
 
-	for (const version of await listLambdaVersions(props.lambda, props.functionName)) {
-		const aliases = await listLambdaAliases(props.lambda, props.functionName, version)
-		const referenced = aliases.some(
-			alias => alias.Name === LIVE_LAMBDA_ALIAS || (alias.Name && props.survivingIds.has(alias.Name))
-		)
-
-		if (!referenced) {
-			prunable.push(version)
+	for (const alias of await listLambdaAliases(props.lambda, props.functionName)) {
+		if (alias.Name === LIVE_LAMBDA_ALIAS || (alias.Name && props.survivingIds.has(alias.Name))) {
+			for (const version of [
+				alias.FunctionVersion,
+				...Object.keys(alias.RoutingConfig?.AdditionalVersionWeights ?? {}),
+			]) {
+				if (version) {
+					referenced.add(version)
+				}
+			}
 		}
 	}
 
-	return prunable
+	return (await listLambdaVersions(props.lambda, props.functionName)).filter(version => !referenced.has(version))
 }
 
 // A revision can't be deleted while an endpoint serves it, so prune deletes
@@ -729,7 +776,12 @@ export const promoteDeployment = async (props: {
 		for (const store of stores) {
 			if (activeRoutes.get(store.arn)?.id !== store.deployment.id) {
 				flippedStores.push(store)
-				await setActiveRouteDeployment(props.kvs, store.arn, store.deployment)
+				await setActiveRouteDeployment(
+					props.kvs,
+					store.arn,
+					store.deployment,
+					getDeploymentPinToken(props.appId, props.id)
+				)
 			}
 		}
 
@@ -840,11 +892,11 @@ const activateDeployment = async (props: { appConfig: AppConfig; id?: string; re
 	const credentials = await getCredentials(props.appConfig.profile)
 	const accountId = await getAccountId(credentials, region)
 	const appId = generateGlobalAppId({ accountId, region, appName: props.appConfig.name })
-	const cloudfront = new CloudFrontClient({ credentials, region: 'us-east-1' })
+	const cloudfront = retrySocketErrors(new CloudFrontClient({ credentials, region: 'us-east-1' }))
 	const kvs = createKvsClient({ credentials, region })
-	const lambda = new LambdaClient({ credentials, region })
-	const lambdaWeb = new LambdaWebClient({ credentials, region })
-	const dynamo = new DynamoDBClient({ credentials, region })
+	const lambda = retrySocketErrors(new LambdaClient({ credentials, region }))
+	const lambdaWeb = retrySocketErrors(new LambdaWebClient({ credentials, region }))
+	const dynamo = retrySocketErrors(new DynamoDBClient({ credentials, region }))
 	const functionName = getEventFunctionName(props.appConfig.name)
 
 	const id = props.id ?? (await previousDeploymentId({ lambda, dynamo, appId, functionName }))

@@ -20,6 +20,9 @@ import { createKvsClient } from '../util/kvs.js'
 const ACTIVE_KEY = '$active'
 const DEPLOY_KEY_PREFIX = '$deploy:'
 
+// Every router's store maps a deployment's pin token to its own route table.
+export const PIN_KEY_PREFIX = '$pin:'
+
 const routeSchema = z.object({
 	key: z.string(),
 	value: z.string(),
@@ -206,15 +209,29 @@ export const createCloudFrontKvsProvider = ({ credentials, region }: ProviderPro
 // ------------------------------------------------------------
 // CLI
 
+// A deployment's pin goes in with its promotion, so a viewer can only ever be
+// pinned to a deployment that was live, whose files everyone could already get.
 export const setActiveRouteDeployment = async (
 	kvs: CloudFrontKeyValueStoreClient,
 	storeArn: string,
-	deployment?: StagedRouteDeployment
+	deployment?: StagedRouteDeployment,
+	pinToken?: string
 ) => {
 	await updateKeys(kvs, {
 		storeArn,
 		mutations: deployment
-			? [{ type: 'put', key: ACTIVE_KEY, value: `${deployment.table}:${deployment.id}` }]
+			? [
+					...(pinToken
+						? [
+								{
+									type: 'put',
+									key: `${PIN_KEY_PREFIX}${pinToken}`,
+									value: deployment.table,
+								} satisfies Mutation,
+							]
+						: []),
+					{ type: 'put', key: ACTIVE_KEY, value: `${deployment.table}:${deployment.id}` },
+				]
 			: [{ type: 'delete', key: ACTIVE_KEY }],
 	})
 }
@@ -245,7 +262,11 @@ export const pruneStoreDeployments = async (
 			.filter(entry => entry.key.startsWith(DEPLOY_KEY_PREFIX) || entry.key === ACTIVE_KEY)
 			.map(entry => entry.value.split(':')[0])
 	)
-	const orphans = keys.filter(entry => !entry.key.startsWith('$') && !referenced.has(entry.key.split(':')[0]))
+	const orphans = keys.filter(entry =>
+		entry.key.startsWith(PIN_KEY_PREFIX)
+			? !referenced.has(entry.value)
+			: !entry.key.startsWith('$') && !referenced.has(entry.key.split(':')[0])
+	)
 
 	await updateKeys(kvs, {
 		storeArn,

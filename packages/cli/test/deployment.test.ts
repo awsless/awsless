@@ -24,8 +24,11 @@ import { DynamoDBClient } from '@awsless/dynamodb'
 import { subHours } from 'date-fns'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppConfig } from '../src/config/app'
+import { getDeploymentPinToken } from '../src/feature/router/deployment-pin'
 import { clearAwsCache } from '../src/util/aws'
 import {
+	AUTO_PRUNE_BATCH,
+	AUTO_PRUNE_KEEP,
 	claimDeployment,
 	Deployment,
 	isDeploymentBusy,
@@ -37,6 +40,7 @@ import {
 	pruneDeploymentEndpoints,
 	readDeployedFunctionVersions,
 	readDeployedWebFunctionRevisions,
+	selectAutoPrunableDeployments,
 	selectPrunableDeployments,
 	selectPrunableVersions,
 	slugifyBranch,
@@ -244,7 +248,11 @@ const mockAws = (rows: Deployment[] = [], functionVersions: Record<string, strin
 		}
 
 		if (command instanceof UpdateKeysCommand) {
-			if (failStore === command.input.KvsARN! && command.input.Puts?.[0]?.Value?.endsWith(':main-2')) {
+			const activates = command.input.Puts?.some(
+				item => item.Key === '$active' && item.Value!.endsWith(':main-2')
+			)
+
+			if (failStore === command.input.KvsARN! && activates) {
 				throw new Error('KVS update failed')
 			}
 
@@ -303,9 +311,13 @@ const mockAws = (rows: Deployment[] = [], functionVersions: Record<string, strin
 		}
 
 		if (command instanceof ListAliasesCommand) {
-			const names = functionVersions[command.input.FunctionVersion!] ?? []
+			const version = command.input.FunctionVersion
 
-			return { Aliases: names.map(name => ({ Name: name })) }
+			return {
+				Aliases: Object.entries(functionVersions)
+					.filter(([key]) => !version || key === version)
+					.flatMap(([key, names]) => names.map(name => ({ Name: name, FunctionVersion: key }))),
+			}
 		}
 
 		if (command instanceof ListFunctionsCommand) {
@@ -582,6 +594,84 @@ describe('prune selection', () => {
 		expect(selectPrunableDeployments(items, 'main-2', { ...options, branch: 'main' })).toEqual([])
 	})
 
+	const promoted = (seq: number, day: number) =>
+		build({ id: `main-${seq}`, seq, functionVersion: String(seq), promotedAt: `2026-01-0${day}T00:00:00.000Z` })
+
+	it('should auto prune every deployment but the last five that went live', () => {
+		const items = [
+			promoted(1, 1),
+			build({ id: 'feat-1', branch: 'feat', functionVersion: '9', promotedAt: '2026-01-02T00:00:00.000Z' }),
+			promoted(2, 3),
+			// finished, but never went live
+			build({ id: 'feat-2', branch: 'feat', seq: 2, functionVersion: '10', createdAt: stale() }),
+			promoted(3, 4),
+			promoted(4, 5),
+			promoted(5, 6),
+		]
+
+		expect(AUTO_PRUNE_KEEP).toBe(5)
+		// the oldest go first
+		expect(selectAutoPrunableDeployments(items, 'main-5').map(item => item.id)).toEqual(['feat-2', 'main-1'])
+	})
+
+	it('should keep the deployments that went live last, after a rollback too', () => {
+		// main-1 was rolled back to, so it went live after all the others.
+		const items = [promoted(1, 7), promoted(2, 2), promoted(3, 6), promoted(4, 3), promoted(5, 4), promoted(6, 5)]
+
+		expect(selectAutoPrunableDeployments(items, 'main-1').map(item => item.id)).toEqual(['main-2'])
+	})
+
+	it("should never auto prune another deploy that's still running", () => {
+		const items = [
+			build({ id: 'main-1', functionVersion: '1', promotedAt: '2026-01-01T00:00:00.000Z' }),
+			build({ id: 'main-2', seq: 2, functionVersion: '2', promotedAt: '2026-01-02T00:00:00.000Z' }),
+			build({ id: 'feat-1', branch: 'feat' }),
+		]
+
+		expect(selectAutoPrunableDeployments(items, 'main-2')).toEqual([])
+	})
+
+	it("should never auto prune another deploy that finished but hasn't gone live yet", () => {
+		const items = [
+			build({ id: 'main-1', functionVersion: '1', promotedAt: '2026-01-01T00:00:00.000Z' }),
+			build({ id: 'main-2', seq: 2, functionVersion: '2', promotedAt: '2026-01-02T00:00:00.000Z' }),
+			build({ id: 'feat-1', branch: 'feat', functionVersion: '3', createdAt: new Date().toISOString() }),
+			// one that never went live a day later was abandoned
+			build({ id: 'feat-2', branch: 'feat', seq: 2, functionVersion: '4', createdAt: stale() }),
+		]
+
+		expect(selectAutoPrunableDeployments(items, 'main-2').map(item => item.id)).toEqual(['feat-2'])
+	})
+
+	it('should auto prune a big backlog in batches, oldest first', () => {
+		const old = Array.from({ length: 60 }, (_, index) =>
+			build({
+				id: `feat-${index}`,
+				branch: 'feat',
+				seq: index,
+				functionVersion: String(index),
+				promotedAt: '2026-01-01T00:00:00.000Z',
+				createdAt: subHours(new Date(), 100 - index).toISOString(),
+			})
+		)
+		const items = [
+			...old.toReversed(),
+			build({ id: 'main-1', functionVersion: '99', promotedAt: '2026-02-01T00:00:00.000Z' }),
+		]
+		const pruned = selectAutoPrunableDeployments(items, 'main-1')
+
+		expect(AUTO_PRUNE_BATCH).toBe(50)
+		expect(pruned).toHaveLength(50)
+		expect(pruned[0]!.id).toBe('feat-0')
+		expect(pruned.at(-1)!.id).toBe('feat-49')
+	})
+
+	it('should not auto prune without a live deployment', () => {
+		const items = [build({ id: 'main-1', functionVersion: '1', promotedAt: '2026-01-01T00:00:00.000Z' })]
+
+		expect(selectAutoPrunableDeployments(items, undefined)).toEqual([])
+	})
+
 	it('should sweep every version without a surviving deployment alias', async () => {
 		mockAws([], {
 			'1': ['live'],
@@ -600,6 +690,21 @@ describe('prune selection', () => {
 		// Version 1 backs the live alias, version 3 backs a surviving
 		// deployment & version 9 is an orphan without any alias.
 		expect(versions).toEqual(['2', '9'])
+
+		vi.restoreAllMocks()
+	})
+
+	it("should list a function's aliases once, however many versions it has", async () => {
+		mockAws([], Object.fromEntries(Array.from({ length: 200 }, (_, i) => [String(i + 1), [`main-${i + 1}`]])))
+		const { lambda } = clients()
+		const send = vi.mocked(LambdaClient.prototype.send)
+
+		const versions = await selectPrunableVersions({ lambda, functionName, survivingIds: new Set(['main-200']) })
+		const listings = send.mock.calls.filter(([command]) => command instanceof ListAliasesCommand)
+
+		expect(versions).toHaveLength(199)
+		expect(listings).toHaveLength(1)
+		expect((listings[0]![0] as ListAliasesCommand).input.FunctionVersion).toBeUndefined()
 
 		vi.restoreAllMocks()
 	})
@@ -822,6 +927,16 @@ describe('deployment promotion', () => {
 		})
 		expect(aws.aliasUpdates).toBe(1)
 		expect(aws.manifest.get('main-2')?.promotedAt).toBeDefined()
+	})
+
+	it("should let viewers pin the deployment once it's live", async () => {
+		const aws = mockAws(seedRouterManifest())
+		const store = seedStore(aws.stores)
+		mockEndpoint('rev-1')
+
+		await promoteDeployment({ ...clients(), id: 'main-2', stores: [store] })
+
+		expect(aws.stores.get(store.arn)?.get(`$pin:${getDeploymentPinToken(appId, 'main-2')}`)).toBe('bbbbbbbb')
 	})
 
 	it('should leave everything untouched when the route switch fails', async () => {
