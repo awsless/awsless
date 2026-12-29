@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { findInputDeps, getMeta } from '@terraforge/core'
+import { findInputDeps, getMeta, resolveInputs } from '@terraforge/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { build, BuildProps } from '../src/build'
-import { planStaticRoutes } from '../src/feature/site/static-routes'
+import { findVersionFiles, planStaticRoutes } from '../src/feature/site/static-routes'
 import { directories, setRoot } from '../src/util/path'
 import { createTestApp, listResources } from './_kit'
 
@@ -118,7 +118,9 @@ describe('site ssr', () => {
 		const ownEndpoint = metas.find(
 			meta =>
 				meta.type === 'web-function-deployment-endpoint' &&
-				findInputDeps(meta.input.functionName).some(dep => dep.input.functionName === 'test-app--stack-1--site--web')
+				findInputDeps(meta.input.functionName).some(
+					dep => dep.input.functionName === 'test-app--stack-1--site--web'
+				)
 		)!
 
 		expect(findInputDeps(routes.input.routes)).toContain(ownEndpoint)
@@ -279,6 +281,21 @@ describe('site static routes', () => {
 		expect(plan.dirs).toStrictEqual([])
 	})
 
+	it("should find SvelteKit's version files next to their immutable dir", () => {
+		const files = [
+			'_app/version.json',
+			'_app/immutable/entry/start.js',
+			'docs/app/version.json',
+			'docs/app/immutable/entry/start.BxCJ9_2m.js',
+			'assets/version.json',
+			'assets/immutable/chunk.js',
+			'api/version.json',
+			'version.json',
+		]
+
+		expect(findVersionFiles(files)).toStrictEqual(['_app/version.json', 'docs/app/version.json'])
+	})
+
 	it('should keep the single catch-all for sites mounted on a sub path', () => {
 		const plan = planStaticRoutes(['index.html', 'favicon.png', '_app/chunk.js'], '/docs')
 
@@ -287,5 +304,60 @@ describe('site static routes', () => {
 		})
 		expect(plan.dirs).toStrictEqual([])
 		expect(plan.catchAll).toBe('/docs/*.')
+	})
+})
+
+describe('site version file', () => {
+	const previousRoot = directories.root
+	let root: string
+
+	beforeAll(async () => {
+		root = await mkdtemp(join(tmpdir(), 'awsless-site-version-'))
+		setRoot(root)
+
+		await mkdir(join(root, 'static/_app/immutable'), { recursive: true })
+		await writeFile(join(root, 'static/_app/version.json'), '{"version":"1"}')
+		await mkdir(join(root, 'static/_app/immutable/entry'), { recursive: true })
+		await writeFile(join(root, 'static/_app/immutable/entry/start.js'), 'export {}')
+	})
+
+	afterAll(async () => {
+		setRoot(previousRoot)
+		await rm(root, { recursive: true, force: true })
+	})
+
+	it.each(['/', '/docs'])('should serve the version file of a site on %s from the live deployment', async path => {
+		const { app, builders, ready } = createTestApp({
+			defaults: { router: { main: {} } },
+			stacks: [
+				{
+					name: 'stack-1',
+					sites: { web: { router: 'main', path, static: { nocheck: join(root, 'static') } } },
+				},
+			],
+		})
+		const { type, name, builder } = builders.find(builder => builder.type === 'site-static')!
+
+		await build(type, name, builder, {} as BuildProps)
+		ready()
+
+		// Stand in for the deploy, which fills in these outputs.
+		for (const bucket of listResources(app, 'aws_s3_bucket')) {
+			bucket.resolve({ bucketRegionalDomainName: 'assets.s3.amazonaws.com' })
+		}
+
+		const [deployment] = listResources(app, 'site-deployment')
+		const version = (await deployment!.input.version) as string
+		deployment!.resolve({ version })
+
+		const [routeDeployment] = listResources(app, 'route-deployment')
+		const rows = (await resolveInputs(routeDeployment!.input.routes)) as { key: string; value: string }[]
+		const row = rows.find(row => row.key === `main:${join(path, '_app/version.json')}`)
+
+		expect(JSON.parse(row!.value)).toMatchObject({
+			type: 's3',
+			live: true,
+			rewrite: { to: `/site/stack-1/web/v-${version}/_app/version.json` },
+		})
 	})
 })

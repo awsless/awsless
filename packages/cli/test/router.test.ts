@@ -1577,6 +1577,33 @@ describe('router deployment pin', () => {
 		expect(origin).toBe('live-api.example.com')
 	})
 
+	it("should read the live deployment's version file on a pinned page", async () => {
+		const file = (domainName: string, live?: boolean) => JSON.stringify({ type: 's3', domainName, live })
+		const withVersion = new Map([
+			...values,
+			['live:main:/_app/version.json', file('live-version.example.com', true)],
+			['old:main:/_app/version.json', file('old-version.example.com', true)],
+			['live:main:/_app/*.', file('live-app.example.com')],
+			['old:main:/_app/*.', file('old-app.example.com')],
+		])
+		const load = async (uri: string) => {
+			const request = createPinRequest({ cookie: pinCookie('main-1') })
+
+			request.uri = uri
+
+			return (await originOf(request, withVersion)).origin
+		}
+
+		// So SvelteKit sees the new deployment & reloads a page that fails on it.
+		expect(await load('/_app/version.json')).toBe('live-version.example.com')
+		expect(await load('/_app/immutable/chunk.js')).toBe('old-app.example.com')
+
+		// A live deployment that dropped the file leaves the page its own copy.
+		withVersion.delete('live:main:/_app/version.json')
+		withVersion.delete('live:main:/_app/*.')
+		expect(await load('/_app/version.json')).toBe('old-version.example.com')
+	})
+
 	const otherSecret = createDeploymentPin({ appId: 'other-app-id' }).secret
 	const signedWith = (secret: string, value: string) =>
 		`${value}.${crypto.createHmac('sha256', secret).update(value).digest('hex')}`

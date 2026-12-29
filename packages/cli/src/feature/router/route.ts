@@ -29,6 +29,10 @@ type RouteProps = {
 		regex?: string
 		to: Input<string>
 	}
+
+	// A file that tells a page whether a new deployment went live, like
+	// SvelteKit's version.json, so a pinned page has to read it from the live one.
+	live?: boolean
 }
 
 export type Route =

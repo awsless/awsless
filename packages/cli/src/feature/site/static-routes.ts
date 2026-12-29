@@ -46,6 +46,20 @@ const pageUrl = (file: string) => {
 	return url
 }
 
+// SvelteKit checks its version.json when a page fails to load, & reloads the
+// page if a new deployment went live, which needs the live one's file.
+export const findVersionFiles = (files: string[]) => {
+	return files.filter(file => {
+		const dir = dirname(file)
+
+		return (
+			basename(file) === 'version.json' &&
+			dir !== '.' &&
+			files.some(other => other.startsWith(`${dir}/immutable/entry/start.`))
+		)
+	})
+}
+
 export const planStaticRoutes = (files: string[], sitePath: string): StaticRoutePlan => {
 	const plan: StaticRoutePlan = { files: {}, dirs: [] }
 	const pages = files.filter(file => isPageFile(file))
