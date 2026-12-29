@@ -24,7 +24,7 @@ Depending on your use case you might want to use one of the following stores.
 
 - **LocalStore** - Used to store the login token on the client only.
 
-- **CookieStore** - The CookieStore is useful in scenarios like SSR, when you need access to the login token on the client as well as on the server.
+- **CookieStore** - The CookieStore is useful in scenarios like SSR, when you need access to the login token on the client as well as on the server. A value that is too long for one cookie is spread over several (`name`, `name~1`, ...), so read it through the store on the server too.
 
 # Examples
 
